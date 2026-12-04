@@ -2,7 +2,7 @@ CC = gcc
 CFLAGS = -lncurses -I./include/
 SOURCES = ./src/*.c
 
-all: a run clean
+all: a run
 
 a:
 	$(CC) $(SOURCES) $(CFLAGS) -o rogue
