@@ -2,8 +2,6 @@
 
 #include <stdarg.h>
 
-enum { PAIR_LIT = 1 };
-
 // Row of the message line, under the status line.
 #define MESSAGE_ROW (MAP_H + 1)
 
@@ -24,6 +22,11 @@ void clear_message(void)
   message_text[0] = '\0';
 }
 
+bool message_shown(void)
+{
+  return message_text[0] != '\0';
+}
+
 // Attributes for tiles in view; set up in curses_setup.
 static chtype lit_attr = A_NORMAL;
 
@@ -41,6 +44,7 @@ void curses_setup(void)
     // 229 is pale yellow (#ffffaf) in the 256-colour palette.
     init_pair(PAIR_LIT, 229, -1);
     lit_attr = COLOR_PAIR(PAIR_LIT);
+    init_pair(PAIR_FRAME, COLOR_GREEN, -1);
   }
 }
 
@@ -133,28 +137,28 @@ static chtype wall_glyph(const Level *lv, int x, int y)
   }
 }
 
-// Terrain or the top item of a pile first, then monsters, then the player
-// on top. Tiles in view are drawn pale yellow, tiles seen before are drawn
-// dim from memory (items included), and tiles never seen are blank. Walls
-// are drawn as connected lines only around rooms; walls that only border
+// Draw lv's map: terrain or the top item of a pile first, then monsters.
+// Tiles in view are drawn pale yellow, tiles seen before are drawn dim
+// from memory (items included), and tiles never seen are blank. Walls are
+// drawn as connected lines only around rooms; walls that only border
 // corridors or rock are left blank. Monsters show only in view.
-static void draw(void)
+void draw_level(const Level *lv)
 {
   for (int y = 0; y < MAP_H; y++)
   {
     for (int x = 0; x < MAP_W; x++)
     {
-      const Tile *t = &game.level->tiles[y][x];
+      const Tile *t = &lv->tiles[y][x];
       chtype glyph;
 
       if (!t->explored)
         glyph = ' ';
       else if (t->first_item != NONE)
-        glyph = item_types[game.level->items[t->first_item].type].glyph;
+        glyph = item_types[lv->items[t->first_item].type].glyph;
       else if (t->terrain != T_WALL)
         glyph = terrain_glyph(t->terrain);
-      else if (shown_wall(game.level, x, y))
-        glyph = wall_glyph(game.level, x, y);
+      else if (shown_wall(lv, x, y))
+        glyph = wall_glyph(lv, x, y);
       else
         glyph = ' ';
 
@@ -164,18 +168,28 @@ static void draw(void)
 
   for (int i = 0; i < MAX_MONSTERS; i++)
   {
-    const Monster *m = &game.level->monsters[i];
+    const Monster *m = &lv->monsters[i];
 
-    if (m->alive && game.level->tiles[m->y][m->x].visible)
+    if (m->alive && lv->tiles[m->y][m->x].visible)
       mvaddch(m->y, m->x, monster_types[m->type].glyph);
   }
+}
 
+void draw_message(void)
+{
+  mvaddstr(MESSAGE_ROW, 0, message_text);
+}
+
+// The map, the player on top, then the status and message lines.
+static void draw(void)
+{
+  draw_level(game.level);
   mvaddch(game.player.y, game.player.x, '@');
 
   // Status line just below the map.
   mvprintw(MAP_H, 0, "Level: %d  HP: %d/%d  Crowns: %d",
            game.depth, game.player.hp, game.player.max_hp, game.player.crowns);
-  mvaddstr(MESSAGE_ROW, 0, message_text);
+  draw_message();
 }
 
 void end_turn(void)
@@ -184,6 +198,8 @@ void end_turn(void)
   monsters_wander(game.level, game.player.x, game.player.y);
   player_tick();
   level_update_fov(game.level, game.player.x, game.player.y, FOV_RADIUS);
+  // After the view update, so only monsters the player can see remark.
+  monsters_remark();
 }
 
 void go_to_level(int depth)

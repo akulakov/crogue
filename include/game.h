@@ -80,6 +80,10 @@ typedef struct
 
 extern const MonsterType monster_types[M_COUNT];
 
+// Helios's random lines and conversation, in npc_text.c.
+extern const char *const helios_lines[];
+extern const DialogueNode helios_talk[];
+
 typedef struct
 {
   bool    alive;       // is this slot in use?
@@ -232,6 +236,13 @@ bool level_take_item(Level *lv, int x, int y, Item *out);
 // True if (x, y) is in bounds, not a wall, and has no monster on it.
 // Does not check for the player.
 bool level_can_enter(const Level *lv, int x, int y);
+
+// "The " for a kind of monster ("The goblin"), "" for a named one whose
+// name starts with a capital ("Helios"), for the start of a sentence.
+const char *monster_the(const MonsterType *type);
+
+// A random line from type's `lines`, or NULL if it can't talk.
+const char *monster_random_line(const MonsterType *type);
 
 // Put a new monster of the given kind on a random floor tile of a random
 // room, never on the stairs or the up staircase's spot. Returns its index,

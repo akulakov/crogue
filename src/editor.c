@@ -1,0 +1,708 @@
+// The map editor, started with -e. It opens on a random level, which can
+// then be changed with a brush (one tile at a time, or painting as the
+// cursor moves), a room tool and a corridor tool, and its rooms can be
+// moved around. Maps aren't saved yet.
+
+#include <a.h>
+
+#include <ctype.h>
+#include <string.h>
+
+// Depth the random maps are made for: a middle one, so a map gets both an
+// up and a down staircase.
+#define EDIT_DEPTH 2
+
+// Tiles the cursor moves with a capital direction key.
+#define BIG_STEP 8
+
+#define KEY_ESCAPE 27
+
+// Most tiles on an L-shaped corridor: across the map and down it.
+#define PATH_MAX_LEN (MAP_W + MAP_H)
+
+// A tool waiting for its second point.
+typedef enum
+{
+  PENDING_NONE,
+  PENDING_ROOM,
+  PENDING_CORRIDOR
+} Pending;
+
+static Level lv;              // the map being edited
+static int cur_x, cur_y;      // the cursor
+static uint8_t brush = T_FLOOR;
+static bool pen_down;         // paint every tile the cursor moves over
+static Pending pending = PENDING_NONE;
+static int mark_x, mark_y;    // first point of the pending room or corridor
+static bool vertical_first;   // pending corridor goes up or down first
+
+static const char *const terrain_names[] = {
+  [T_WALL]        = "wall",
+  [T_FLOOR]       = "floor",
+  [T_CORRIDOR]    = "corridor",
+  [T_DOOR]        = "door",
+  [T_STAIRS_UP]   = "up stairs",
+  [T_STAIRS_DOWN] = "down stairs",
+};
+
+// ---- Changing the map ----
+
+// Make a new random map and show all of it.
+static void new_map(void)
+{
+  level_init(&lv, EDIT_DEPTH);
+
+  for (int y = 0; y < MAP_H; y++)
+    for (int x = 0; x < MAP_W; x++)
+      lv.tiles[y][x].explored = lv.tiles[y][x].visible = true;
+}
+
+// Set one tile's terrain, keeping the level's stair positions right: a
+// level has at most one of each staircase, so putting one down turns the
+// old one into floor, and covering one forgets it.
+static void set_terrain(int x, int y, uint8_t t)
+{
+  Tile *tile = &lv.tiles[y][x];
+
+  if (tile->terrain == T_STAIRS_UP)
+    lv.up_x = lv.up_y = NONE;
+  else if (tile->terrain == T_STAIRS_DOWN)
+    lv.down_x = lv.down_y = NONE;
+
+  if (t == T_STAIRS_UP)
+  {
+    if (lv.up_x != NONE)
+      lv.tiles[lv.up_y][lv.up_x].terrain = T_FLOOR;
+
+    lv.up_x = x;
+    lv.up_y = y;
+  }
+  else if (t == T_STAIRS_DOWN)
+  {
+    if (lv.down_x != NONE)
+      lv.tiles[lv.down_y][lv.down_x].terrain = T_FLOOR;
+
+    lv.down_x = x;
+    lv.down_y = y;
+  }
+
+  tile->terrain = t;
+}
+
+// Inside the map's outer wall, which the editor never changes.
+static bool in_inner_map(int x, int y)
+{
+  return x > 0 && x < MAP_W - 1 && y > 0 && y < MAP_H - 1;
+}
+
+static bool is_room_inside(uint8_t t)
+{
+  return t == T_FLOOR || t == T_STAIRS_UP || t == T_STAIRS_DOWN;
+}
+
+static bool is_corridor(uint8_t t)
+{
+  return t == T_CORRIDOR;
+}
+
+static bool in_map(int x, int y)
+{
+  return x >= 0 && x < MAP_W && y >= 0 && y < MAP_H;
+}
+
+// Mark in `out` every tile reachable from (x, y) by steps up, down, left
+// or right over tiles whose terrain `match` accepts. (x, y) itself must
+// match.
+static void flood_fill(int x, int y, bool (*match)(uint8_t),
+                       bool out[MAP_H][MAP_W])
+{
+  static const int dx[4] = { 0, 0, -1, 1 };
+  static const int dy[4] = { -1, 1, 0, 0 };
+  int stack_x[MAP_W * MAP_H], stack_y[MAP_W * MAP_H];
+  int top = 0;
+
+  memset(out, 0, sizeof(bool) * MAP_W * MAP_H);
+  out[y][x] = true;
+  stack_x[top] = x;
+  stack_y[top++] = y;
+
+  while (top > 0)
+  {
+    top--;
+    x = stack_x[top];
+    y = stack_y[top];
+
+    for (int d = 0; d < 4; d++)
+    {
+      int nx = x + dx[d];
+      int ny = y + dy[d];
+
+      if (in_map(nx, ny) && !out[ny][nx] && match(lv.tiles[ny][nx].terrain))
+      {
+        out[ny][nx] = true;
+        stack_x[top] = nx;
+        stack_y[top++] = ny;
+      }
+    }
+  }
+}
+
+// True if a corridor is directly up, down, left or right of (x, y).
+static bool touches_corridor(int x, int y)
+{
+  return (in_map(x, y - 1) && lv.tiles[y - 1][x].terrain == T_CORRIDOR) ||
+         (in_map(x, y + 1) && lv.tiles[y + 1][x].terrain == T_CORRIDOR) ||
+         (in_map(x - 1, y) && lv.tiles[y][x - 1].terrain == T_CORRIDOR) ||
+         (in_map(x + 1, y) && lv.tiles[y][x + 1].terrain == T_CORRIDOR);
+}
+
+// 'x': delete the corridor under the cursor. Every corridor tile joined
+// to it, up, down, left or right, becomes rock, so a network of
+// corridors that branch and meet goes all at once. Doors it led to
+// become wall, unless another corridor still reaches them.
+static void delete_corridor(void)
+{
+  if (lv.tiles[cur_y][cur_x].terrain != T_CORRIDOR)
+  {
+    message("Put the cursor on a corridor to delete it.");
+    return;
+  }
+
+  bool gone[MAP_H][MAP_W];
+
+  flood_fill(cur_x, cur_y, is_corridor, gone);
+
+  for (int y = 0; y < MAP_H; y++)
+    for (int x = 0; x < MAP_W; x++)
+      if (gone[y][x])
+        set_terrain(x, y, T_WALL);
+
+  // Only doors next to the deleted tiles can have lost their corridor.
+  for (int y = 0; y < MAP_H; y++)
+  {
+    for (int x = 0; x < MAP_W; x++)
+    {
+      if (lv.tiles[y][x].terrain != T_DOOR || touches_corridor(x, y))
+        continue;
+
+      bool was_used = (in_map(x, y - 1) && gone[y - 1][x]) ||
+                      (in_map(x, y + 1) && gone[y + 1][x]) ||
+                      (in_map(x - 1, y) && gone[y][x - 1]) ||
+                      (in_map(x + 1, y) && gone[y][x + 1]);
+
+      if (was_used)
+        set_terrain(x, y, T_WALL);
+    }
+  }
+}
+
+// Sort two coordinates so *lo <= *hi.
+static void order(int *lo, int *hi)
+{
+  if (*lo > *hi)
+  {
+    int t = *lo;
+    *lo = *hi;
+    *hi = t;
+  }
+}
+
+// Make a room whose walls run along the rectangle with corners (x1, y1)
+// and (x2, y2): wall around the edge, floor inside. Stairs inside are
+// kept. A corridor crossing the new wall becomes a door, so it still
+// leads in; doors already there stay.
+static void make_room(int x1, int y1, int x2, int y2)
+{
+  order(&x1, &x2);
+  order(&y1, &y2);
+
+  if (x2 - x1 < 2 || y2 - y1 < 2)
+  {
+    message("Too small: a room needs floor inside its walls.");
+    return;
+  }
+
+  for (int y = y1; y <= y2; y++)
+  {
+    for (int x = x1; x <= x2; x++)
+    {
+      uint8_t t = lv.tiles[y][x].terrain;
+      bool edge = x == x1 || x == x2 || y == y1 || y == y2;
+
+      if (edge)
+      {
+        if (t == T_CORRIDOR)
+          set_terrain(x, y, T_DOOR);
+        else if (t != T_DOOR)
+          set_terrain(x, y, T_WALL);
+      }
+      else if (t != T_STAIRS_UP && t != T_STAIRS_DOWN)
+        set_terrain(x, y, T_FLOOR);
+    }
+  }
+}
+
+// The tiles of an L-shaped path from (x1, y1) to (x2, y2), both ends
+// included: along x first and then y, or the other way round. Returns how
+// many there are.
+static int corridor_path(int x1, int y1, int x2, int y2, bool y_first,
+                         int xs[PATH_MAX_LEN], int ys[PATH_MAX_LEN])
+{
+  int n = 0;
+  int x = x1;
+  int y = y1;
+
+  xs[n] = x;
+  ys[n++] = y;
+
+  for (int leg = 0; leg < 2; leg++)
+  {
+    bool along_y = (leg == 0) == y_first;
+
+    while (along_y ? y != y2 : x != x2)
+    {
+      if (along_y)
+        y += y2 > y ? 1 : -1;
+      else
+        x += x2 > x ? 1 : -1;
+
+      xs[n] = x;
+      ys[n++] = y;
+    }
+  }
+
+  return n;
+}
+
+// Dig an L-shaped corridor from the mark to the cursor. Only wall is dug;
+// rooms and other passages it crosses stay as they are. A wall tile the
+// path enters a room from, or leaves one by, becomes a door.
+static void dig_corridor(void)
+{
+  int xs[PATH_MAX_LEN], ys[PATH_MAX_LEN];
+  uint8_t before[PATH_MAX_LEN];
+  int n = corridor_path(mark_x, mark_y, cur_x, cur_y, vertical_first, xs, ys);
+
+  // Look at the terrain as it was, so new doors don't depend on the order
+  // the path is dug in.
+  for (int i = 0; i < n; i++)
+    before[i] = lv.tiles[ys[i]][xs[i]].terrain;
+
+  for (int i = 0; i < n; i++)
+  {
+    if (before[i] != T_WALL)
+      continue;
+
+    bool at_room = (i > 0 && is_room_inside(before[i - 1])) ||
+                   (i < n - 1 && is_room_inside(before[i + 1]));
+
+    set_terrain(xs[i], ys[i], at_room ? T_DOOR : T_CORRIDOR);
+  }
+}
+
+// ---- Cursor ----
+
+// Turn a direction key into a step, with capitals moving BIG_STEP tiles.
+// Returns false for any other key.
+static bool editor_direction(int key, int *dx, int *dy, int *steps)
+{
+  static const char keys[] = "hjklyubn";
+  static const int kdx[] = { -1, 0, 0, 1, -1, 1, -1, 1 };
+  static const int kdy[] = { 0, 1, -1, 0, -1, -1, 1, 1 };
+
+  if (key <= 0 || key > 127)
+    return false;
+
+  const char *k = strchr(keys, tolower(key));
+
+  if (k == NULL || *k == '\0')
+    return false;
+
+  *dx = kdx[k - keys];
+  *dy = kdy[k - keys];
+  *steps = isupper(key) ? BIG_STEP : 1;
+  return true;
+}
+
+// Move the cursor one tile at a time, stopping at the outer wall and
+// painting each tile reached while the pen is down.
+static void move_cursor(int dx, int dy, int steps)
+{
+  for (int i = 0; i < steps; i++)
+  {
+    if (!in_inner_map(cur_x + dx, cur_y + dy))
+      return;
+
+    cur_x += dx;
+    cur_y += dy;
+
+    if (pen_down)
+      set_terrain(cur_x, cur_y, brush);
+  }
+}
+
+// ---- Moving a room ----
+
+// While a room is being moved: the map as it was before the move, the
+// tiles that move (the room's floor, walls and doors), the
+// bounds of those tiles, and how far they have moved so far.
+static bool moving;
+static Level before_move;
+static bool in_moved[MAP_H][MAP_W];
+static int moved_min_x, moved_max_x, moved_min_y, moved_max_y;
+static int move_dx, move_dy;
+
+// 'm': pick up the room under the cursor. Its floor is every room floor
+// (or stairs) tile reachable from the cursor without crossing anything
+// else; its walls and doors are the wall and door tiles touching that
+// floor, diagonals included.
+static void start_move(void)
+{
+  if (!is_room_inside(lv.tiles[cur_y][cur_x].terrain))
+  {
+    message("Put the cursor on a room's floor to move the room.");
+    return;
+  }
+
+  bool floor[MAP_H][MAP_W];
+
+  flood_fill(cur_x, cur_y, is_room_inside, floor);
+
+  moved_min_x = MAP_W;
+  moved_min_y = MAP_H;
+  moved_max_x = moved_max_y = -1;
+
+  for (int y = 0; y < MAP_H; y++)
+  {
+    for (int x = 0; x < MAP_W; x++)
+    {
+      uint8_t t = lv.tiles[y][x].terrain;
+
+      in_moved[y][x] = floor[y][x];
+
+      // A wall or door next to the floor belongs to the room.
+      if (t == T_WALL || t == T_DOOR)
+        for (int ny = y - 1; ny <= y + 1; ny++)
+          for (int nx = x - 1; nx <= x + 1; nx++)
+            if (in_map(nx, ny) && floor[ny][nx])
+              in_moved[y][x] = true;
+
+      if (in_moved[y][x])
+      {
+        if (x < moved_min_x) moved_min_x = x;
+        if (x > moved_max_x) moved_max_x = x;
+        if (y < moved_min_y) moved_min_y = y;
+        if (y > moved_max_y) moved_max_y = y;
+      }
+    }
+  }
+
+  before_move = lv;
+  move_dx = move_dy = 0;
+  moving = true;
+  pending = PENDING_NONE;
+}
+
+// Rebuild the map from before the move with the room shifted by
+// (move_dx, move_dy): its old tiles become rock, then it is stamped over
+// whatever is at the new spot.
+static void apply_move(void)
+{
+  lv = before_move;
+
+  for (int y = 0; y < MAP_H; y++)
+    for (int x = 0; x < MAP_W; x++)
+      if (in_moved[y][x])
+        set_terrain(x, y, T_WALL);
+
+  for (int y = 0; y < MAP_H; y++)
+    for (int x = 0; x < MAP_W; x++)
+      if (in_moved[y][x])
+        set_terrain(x + move_dx, y + move_dy, before_move.tiles[y][x].terrain);
+}
+
+// A key while moving a room: a direction moves it (the cursor goes with
+// it) as far as the map edge allows; Enter or m puts it down; Esc puts it
+// back where it was. Other keys do nothing.
+static void move_key(int key)
+{
+  int dx, dy, steps;
+
+  if (editor_direction(key, &dx, &dy, &steps))
+  {
+    for (int i = 0; i < steps; i++)
+    {
+      if (moved_min_x + move_dx + dx < 0 || moved_max_x + move_dx + dx >= MAP_W ||
+          moved_min_y + move_dy + dy < 0 || moved_max_y + move_dy + dy >= MAP_H)
+        break;
+
+      move_dx += dx;
+      move_dy += dy;
+      cur_x += dx;
+      cur_y += dy;
+    }
+
+    apply_move();
+  }
+  else if (key == '\n' || key == '\r' || key == KEY_ENTER || key == 'm')
+    moving = false;
+  else if (key == KEY_ESCAPE)
+  {
+    lv = before_move;
+    cur_x -= move_dx;
+    cur_y -= move_dy;
+    moving = false;
+  }
+}
+
+// ---- Screen ----
+
+static void highlight(int x, int y)
+{
+  mvchgat(y, x, 1, A_REVERSE, 0, NULL);
+}
+
+// Show where the pending room's walls or corridor will go.
+static void draw_preview(void)
+{
+  if (pending == PENDING_ROOM)
+  {
+    int x1 = mark_x, x2 = cur_x, y1 = mark_y, y2 = cur_y;
+
+    order(&x1, &x2);
+    order(&y1, &y2);
+
+    for (int y = y1; y <= y2; y++)
+      for (int x = x1; x <= x2; x++)
+        if (x == x1 || x == x2 || y == y1 || y == y2)
+          highlight(x, y);
+  }
+  else if (pending == PENDING_CORRIDOR)
+  {
+    int xs[PATH_MAX_LEN], ys[PATH_MAX_LEN];
+    int n = corridor_path(mark_x, mark_y, cur_x, cur_y, vertical_first,
+                          xs, ys);
+
+    for (int i = 0; i < n; i++)
+      highlight(xs[i], ys[i]);
+  }
+}
+
+// While the pen is down, draw a green frame over the map's outer wall,
+// which the editor never changes. Rooms' walls along the edge are hidden
+// under it until the pen goes up.
+static void draw_pen_frame(void)
+{
+  if (!pen_down)
+    return;
+
+  chtype attr = COLOR_PAIR(PAIR_FRAME) | A_BOLD;
+
+  mvhline(0, 1, ACS_HLINE | attr, MAP_W - 2);
+  mvhline(MAP_H - 1, 1, ACS_HLINE | attr, MAP_W - 2);
+  mvvline(1, 0, ACS_VLINE | attr, MAP_H - 2);
+  mvvline(1, MAP_W - 1, ACS_VLINE | attr, MAP_H - 2);
+  mvaddch(0, 0, ACS_ULCORNER | attr);
+  mvaddch(0, MAP_W - 1, ACS_URCORNER | attr);
+  mvaddch(MAP_H - 1, 0, ACS_LLCORNER | attr);
+  mvaddch(MAP_H - 1, MAP_W - 1, ACS_LRCORNER | attr);
+}
+
+static void draw_editor(void)
+{
+  draw_level(&lv);
+  draw_pen_frame();
+  draw_preview();
+  // Drawn last, so the cursor stands out from a preview: bold as well.
+  mvchgat(cur_y, cur_x, 1, A_REVERSE | A_BOLD, 0, NULL);
+
+  const char *tool = moving ? "  Moving room: Enter to place, Esc to cancel"
+                   : pending == PENDING_ROOM     ? "  Room: r to finish"
+                   : pending == PENDING_CORRIDOR ? "  Corridor: c to finish"
+                   : "";
+
+  mvprintw(MAP_H, 0, "Editor  Brush: %s  Pen: %s  (%d,%d)%s",
+           terrain_names[brush], pen_down ? "down" : "up", cur_x, cur_y, tool);
+  draw_message();
+}
+
+// Ask a yes/no question on the message line. Only y counts as yes.
+static bool confirm(const char *question)
+{
+  message("%s (y/n)", question);
+  erase();
+  draw_editor();
+  refresh();
+  clear_message();
+  return getch() == 'y';
+}
+
+// '?': list the editor's keys, then wait for any key.
+static void show_editor_help(void)
+{
+  static const char *const lines[] = {
+    "Map editor",
+    "",
+    "  y k u     move the cursor; capitals move 8 tiles",
+    "  h   l",
+    "  b j n",
+    "",
+    "  # . ,     brush: wall, floor, corridor",
+    "  < >       brush: up stairs, down stairs (one of each per map)",
+    "  space     paint the tile under the cursor",
+    "  p         pen down/up: paint every tile the cursor moves over;",
+    "            a green frame shows while the pen is down",
+    "  +         put a door on the tile under the cursor",
+    "",
+    "  r         room: press at one corner, then at the opposite one",
+    "  c         corridor: press at the start, then at the end",
+    "  f         flip which way a corridor goes first",
+    "  x         delete the corridor under the cursor, and doors that",
+    "            only it used",
+    "  Esc       cancel a room or corridor",
+    "  m         move the room under the cursor with the move keys;",
+    "            Enter or m puts it down, Esc puts it back",
+    "",
+    "  G         replace the map with a new random one",
+    "  ?         this help",
+    "  q         quit (maps aren't saved yet)",
+    "",
+    "Press any key to return."
+  };
+
+  erase();
+
+  for (size_t i = 0; i < sizeof lines / sizeof lines[0]; i++)
+    mvaddstr(i, 0, lines[i]);
+
+  refresh();
+  getch();
+}
+
+// ---- Keys ----
+
+// Start a room or corridor at the cursor, or finish one already started.
+static void use_tool(Pending tool)
+{
+  if (pending != tool)
+  {
+    pending = tool;
+    mark_x = cur_x;
+    mark_y = cur_y;
+    vertical_first = false;
+    return;
+  }
+
+  if (tool == PENDING_ROOM)
+    make_room(mark_x, mark_y, cur_x, cur_y);
+  else
+    dig_corridor();
+
+  pending = PENDING_NONE;
+}
+
+// Handle one key. Returns false when the editor should close.
+static bool editor_key(int key)
+{
+  int dx, dy, steps;
+
+  if (moving)
+  {
+    move_key(key);
+    return true;
+  }
+
+  if (editor_direction(key, &dx, &dy, &steps))
+  {
+    move_cursor(dx, dy, steps);
+    return true;
+  }
+
+  switch (key)
+  {
+    case '#': brush = T_WALL;        break;
+    case '.': brush = T_FLOOR;       break;
+    case ',': brush = T_CORRIDOR;    break;
+    case '<': brush = T_STAIRS_UP;   break;
+    case '>': brush = T_STAIRS_DOWN; break;
+
+    case ' ':
+      set_terrain(cur_x, cur_y, brush);
+      break;
+
+    case '+':
+      set_terrain(cur_x, cur_y, T_DOOR);
+      break;
+
+    case 'x':
+      delete_corridor();
+      break;
+
+    case 'p':
+      pen_down = !pen_down;
+
+      if (pen_down)
+        set_terrain(cur_x, cur_y, brush);
+      break;
+
+    case 'r':
+      use_tool(PENDING_ROOM);
+      break;
+
+    case 'c':
+      use_tool(PENDING_CORRIDOR);
+      break;
+
+    case 'f':
+      if (pending == PENDING_CORRIDOR)
+        vertical_first = !vertical_first;
+      break;
+
+    case KEY_ESCAPE:
+      pending = PENDING_NONE;
+      break;
+
+    case 'm':
+      start_move();
+      break;
+
+    case 'G':
+      // if (confirm("Replace this map with a new random one?"))
+      new_map();
+      break;
+
+    case '?':
+      show_editor_help();
+      break;
+
+    case 'q':
+      return !confirm("Quit? The map will be lost.");
+  }
+
+  return true;
+}
+
+void run_editor(void)
+{
+  // Esc cancels a tool; don't wait the default second for it.
+  set_escdelay(25);
+
+  new_map();
+  cur_x = MAP_W / 2;
+  cur_y = MAP_H / 2;
+  message("Map editor. Press ? for help.");
+
+  for (;;)
+  {
+    erase();
+    draw_editor();
+    refresh();
+
+    int key = getch();
+
+    clear_message();
+
+    if (!editor_key(key))
+      break;
+  }
+}

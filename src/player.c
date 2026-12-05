@@ -1,7 +1,5 @@
 #include <a.h>
 
-#include <stdlib.h>
-
 
 void init_player(Player *p, int x, int y)
 {
@@ -336,53 +334,6 @@ static void run(int dx, int dy)
     follow_corridor(passed, steps);
 }
 
-// 'c': talk to the first monster in the 8 tiles around the player that
-// can talk, looking clockwise from the one above. One with a conversation
-// tree opens it; others say a random line. Uses a turn if someone
-// answers.
-static void chat(void)
-{
-  static const int dx[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
-  static const int dy[8] = { -1, -1, 0, 1, 1, 1, 0, -1 };
-
-  for (int d = 0; d < 8; d++)
-  {
-    int x = game.player.x + dx[d];
-    int y = game.player.y + dy[d];
-
-    if (x < 0 || x >= MAP_W || y < 0 || y >= MAP_H)
-      continue;
-
-    int16_t id = game.level->tiles[y][x].monster;
-
-    if (id == NONE)
-      continue;
-
-    const MonsterType *type = &monster_types[game.level->monsters[id].type];
-
-    if (type->dialogue != NULL)
-    {
-      run_dialogue(type->name, type->dialogue);
-      end_turn();
-      return;
-    }
-
-    if (type->lines == NULL)
-      continue;
-
-    int count = 0;
-
-    while (type->lines[count] != NULL)
-      count++;
-
-    message("%s says: \"%s\"", type->name, type->lines[rand() % count]);
-    end_turn();
-    return;
-  }
-
-  message("There is nobody here to talk to.");
-}
-
 // '?': list every command over the map, then wait for any key. Takes no
 // turn; the caller's next redraw restores the map.
 static void show_help(void)
@@ -399,7 +350,8 @@ static void show_help(void)
     "  >         go down the stairs",
     "  <         go up the stairs",
     "",
-    "  c         chat to someone next to you",
+    "  c         chat: hear a remark from someone next to you",
+    "  t         talk: hold a conversation with someone next to you",
     "  ,         pick up an item",
     "  i         show inventory",
     "  P         put on an amulet",
@@ -450,6 +402,8 @@ void handle_input(int input)
     remove_amulet();
   else if (input == 'c')
     chat();
+  else if (input == 't')
+    talk();
   else if (input == '?')
     show_help();
   else if (key_direction(input, &dx, &dy))

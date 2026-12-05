@@ -2,58 +2,6 @@
 
 #include <stdlib.h>
 
-static const char *const helios_lines[] = {
-  "They named me after the sun. I have never seen it.",
-  "Mind the corridors. They go on longer than you'd think.",
-  "Crowns? Down here they buy nothing but weight.",
-  "The others don't talk. I think they've forgotten how.",
-  "If you find the way up, come back and tell me what it's like.",
-  NULL
-};
-
-// Nodes of Helios's conversation, by name.
-enum { H_START, H_WHO, H_SUN, H_REAL, H_DEPTHS, H_ADVICE, H_OTHERS };
-
-static const DialogueNode helios_talk[] = {
-  [H_START] = {
-    "Another walker in the dark. Most of you don't stop to talk. "
-    "What do you want?", {
-      { "Who are you?",                       H_WHO },
-      { "What's further down?",               H_DEPTHS },
-      { "Why don't the other goblins talk?",  H_OTHERS },
-      { "Nothing. Goodbye.",                  DIALOGUE_END } } },
-  [H_WHO] = {
-    "Helios. The old ones said it was a name for the sun: a great lamp "
-    "that hangs in the sky and never needs oil.", {
-      { "Have you ever seen it?",             H_SUN },
-      { "Let me ask something else.",         H_START } } },
-  [H_SUN] = {
-    "Never. I've climbed every stair I could find, and there's always "
-    "another ceiling. Maybe the sun is a story they tell hatchlings.", {
-      { "It's real. I've seen it.",           H_REAL },
-      { "Maybe it is.",                       H_START } } },
-  [H_REAL] = {
-    "You... truly? Then the stairs must end somewhere. If you find the "
-    "way, come back and tell me. I'll be here. Where else would I be?", {
-      { "Let me ask something else.",         H_START },
-      { "I will. Goodbye, Helios.",           DIALOGUE_END } } },
-  [H_DEPTHS] = {
-    "Deeper is meaner. Orcs first, then trolls, big as doors. Trolls are "
-    "slow to anger, and slower to forget.", {
-      { "Any advice?",                        H_ADVICE },
-      { "Let me ask something else.",         H_START } } },
-  [H_ADVICE] = {
-    "Pick up what glitters, but don't trust everything that shines. And "
-    "if a corridor goes on too long, turn back.", {
-      { "Thanks. Something else...",          H_START },
-      { "Thanks. Goodbye.",                   DIALOGUE_END } } },
-  [H_OTHERS] = {
-    "They forgot how. Talking is like a tunnel: stop digging and it fills "
-    "in. I talk to the walls so mine stays open.", {
-      { "Let me ask something else.",         H_START },
-      { "Goodbye, Helios.",                   DIALOGUE_END } } },
-};
-
 const MonsterType monster_types[M_COUNT] = {
   [M_GOBLIN] = { .name = "goblin", .glyph = 'g', .max_hp = 5, .frequency = 6 },
   [M_HELIOS] = {
