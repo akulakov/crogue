@@ -2,6 +2,7 @@
 #define GAME_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define MAP_W        80
@@ -271,5 +272,15 @@ void monsters_wander(Level *lv, int px, int py);
 // a clear line of sight. Walls block sight; doors and monsters don't.
 // Symmetric: if one tile can see another, the reverse is also true.
 void level_update_fov(Level *lv, int px, int py, int radius);
+
+// Map files, in mapfile.c. Each returns false on failure, with a
+// message for the player in err.
+
+// Write lv's terrain to a text file at path.
+bool map_save(const Level *lv, const char *path, char *err, size_t err_size);
+
+// Read a map file into lv: its terrain and stairs, with no rooms, monsters
+// or items, and nothing explored. On failure lv is left as it was.
+bool map_load(Level *lv, const char *path, char *err, size_t err_size);
 
 #endif

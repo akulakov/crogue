@@ -244,7 +244,19 @@ void game_loop(void)
       break;
 
     clear_message();
-    handle_input(ch);
+
+    if (ch == 'S')
+    {
+      // Save and quit, or say why it didn't work and carry on.
+      char err[MAP_W + 1];
+
+      if (game_save(SAVE_PATH, err, sizeof err))
+        break;
+
+      message("%s", err);
+    }
+    else
+      handle_input(ch);
 
     erase();
     draw();

@@ -358,7 +358,8 @@ static void show_help(void)
     "  R         take off your amulet",
     "",
     "  ?         this help",
-    "  q         quit",
+    "  S         save and quit",
+    "  q         quit without saving",
     "",
     "Press any key to return."
   };

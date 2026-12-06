@@ -1,11 +1,14 @@
-// The map editor, started with -e. It opens on a random level, which can
-// then be changed with a brush (one tile at a time, or painting as the
-// cursor moves), a room tool and a corridor tool, and its rooms can be
-// moved around. Maps aren't saved yet.
+// The map editor, started with -e. It opens a map file, or a random level
+// if there's none yet, which can then be changed with a brush (one tile at
+// a time, or painting as the cursor moves), a room tool and a corridor
+// tool, and its rooms can be moved around. Maps are saved as text files;
+// see mapfile.c.
 
 #include <a.h>
 
 #include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
 #include <string.h>
 
 // Depth the random maps are made for: a middle one, so a map gets both an
@@ -16,6 +19,12 @@
 #define BIG_STEP 8
 
 #define KEY_ESCAPE 27
+
+// Longest map file path that can be typed in.
+#define PATH_LEN 128
+
+// The message line, where file names are typed in.
+#define PROMPT_ROW (MAP_H + 1)
 
 // Most tiles on an L-shaped corridor: across the map and down it.
 #define PATH_MAX_LEN (MAP_W + MAP_H)
@@ -35,6 +44,8 @@ static bool pen_down;         // paint every tile the cursor moves over
 static Pending pending = PENDING_NONE;
 static int mark_x, mark_y;    // first point of the pending room or corridor
 static bool vertical_first;   // pending corridor goes up or down first
+static char map_path[PATH_LEN] = "map.txt";   // file to save to
+static bool changed;          // edited since last saved, opened or made
 
 static const char *const terrain_names[] = {
   [T_WALL]        = "wall",
@@ -47,15 +58,41 @@ static const char *const terrain_names[] = {
 
 // ---- Changing the map ----
 
-// Make a new random map and show all of it.
-static void new_map(void)
+// The editor shows the whole map, all of it lit.
+static void show_all(void)
 {
-  level_init(&lv, EDIT_DEPTH);
-
   for (int y = 0; y < MAP_H; y++)
     for (int x = 0; x < MAP_W; x++)
       lv.tiles[y][x].explored = lv.tiles[y][x].visible = true;
 }
+
+// Make a new random map.
+static void new_map(void)
+{
+  level_init(&lv, EDIT_DEPTH);
+  show_all();
+  changed = false;
+}
+
+// Open the map file at path, keeping the current map if that fails.
+// Returns false, with the reason on the message line, if it does.
+static bool open_map(const char *path)
+{
+  char err[MAP_W + 1];
+
+  if (!map_load(&lv, path, err, sizeof err))
+  {
+    message("%s", err);
+    return false;
+  }
+
+  show_all();
+  snprintf(map_path, sizeof map_path, "%s", path);
+  changed = false;
+  pending = PENDING_NONE;
+  return true;
+}
+
 
 // Set one tile's terrain, keeping the level's stair positions right: a
 // level has at most one of each staircase, so putting one down turns the
@@ -63,6 +100,8 @@ static void new_map(void)
 static void set_terrain(int x, int y, uint8_t t)
 {
   Tile *tile = &lv.tiles[y][x];
+
+  changed = true;
 
   if (tile->terrain == T_STAIRS_UP)
     lv.up_x = lv.up_y = NONE;
@@ -564,8 +603,10 @@ static void show_editor_help(void)
     "            Enter or m puts it down, Esc puts it back",
     "",
     "  G         replace the map with a new random one",
+    "  S         save the map to a file",
+    "  O         open a map file",
     "  ?         this help",
-    "  q         quit (maps aren't saved yet)",
+    "  q         quit",
     "",
     "Press any key to return."
   };
@@ -577,6 +618,88 @@ static void show_editor_help(void)
 
   refresh();
   getch();
+}
+
+// ---- Files ----
+
+// Ask for a file path on the message line, starting from the current
+// one, which can be edited with Backspace. Enter accepts it; Esc cancels,
+// returning false.
+static bool ask_path(const char *prompt, char out[PATH_LEN])
+{
+  char buf[PATH_LEN];
+  size_t len;
+
+  snprintf(buf, sizeof buf, "%s", map_path);
+  len = strlen(buf);
+  curs_set(1);
+
+  for (;;)
+  {
+    erase();
+    draw_editor();
+    mvprintw(PROMPT_ROW, 0, "%s %s", prompt, buf);
+    clrtoeol();
+    refresh();
+
+    int key = getch();
+
+    if (key == KEY_ESCAPE)
+    {
+      curs_set(0);
+      return false;
+    }
+
+    if ((key == '\n' || key == '\r' || key == KEY_ENTER) && len > 0)
+      break;
+
+    if (key == KEY_BACKSPACE || key == 127 || key == 8)
+    {
+      if (len > 0)
+        buf[--len] = '\0';
+    }
+    else if (key >= ' ' && key < 127 && len < sizeof buf - 1)
+    {
+      buf[len++] = (char)key;
+      buf[len] = '\0';
+    }
+  }
+
+  curs_set(0);
+  memcpy(out, buf, PATH_LEN);
+  return true;
+}
+
+// 'S': save the map, asking where.
+static void save_map(void)
+{
+  char path[PATH_LEN];
+  char err[MAP_W + 1];
+
+  if (!ask_path("Save to:", path))
+    return;
+
+  if (!map_save(&lv, path, err, sizeof err))
+  {
+    message("%s", err);
+    return;
+  }
+
+  snprintf(map_path, sizeof map_path, "%s", path);
+  changed = false;
+  message("Saved %s.", path);
+}
+
+// 'O': open another map, asking which.
+static void ask_open_map(void)
+{
+  char path[PATH_LEN];
+
+  if (changed && !confirm("Open another map? Unsaved changes will be lost."))
+    return;
+
+  if (ask_path("Open:", path) && open_map(path))
+    message("Opened %s.", path);
 }
 
 // ---- Keys ----
@@ -671,26 +794,55 @@ static bool editor_key(int key)
       new_map();
       break;
 
+    case 'S':
+      save_map();
+      break;
+
+    case 'O':
+      ask_open_map();
+      break;
+
     case '?':
       show_editor_help();
       break;
 
     case 'q':
-      return !confirm("Quit? The map will be lost.");
+      return changed && !confirm("Quit without saving your changes?");
   }
 
   return true;
 }
 
-void run_editor(void)
+void run_editor(const char *path)
 {
   // Esc cancels a tool; don't wait the default second for it.
   set_escdelay(25);
 
-  new_map();
   cur_x = MAP_W / 2;
   cur_y = MAP_H / 2;
-  message("Map editor. Press ? for help.");
+  new_map();
+
+  if (path == NULL)
+    message("Map editor. Press ? for help.");
+  else
+  {
+    // A file that isn't there yet is a new map to be saved there.
+    FILE *f = fopen(path, "r");
+
+    if (f == NULL && errno == ENOENT)
+    {
+      snprintf(map_path, sizeof map_path, "%s", path);
+      message("New map: S saves it to %s. Press ? for help.", path);
+    }
+    else
+    {
+      if (f != NULL)
+        fclose(f);
+
+      if (open_map(path))
+        message("Opened %s. Press ? for help.", path);
+    }
+  }
 
   for (;;)
   {
