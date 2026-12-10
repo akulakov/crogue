@@ -1,6 +1,9 @@
 #ifndef ROGUE_H
 #define ROGUE_H
 
+// Turn on ncurses' wide-character functions (cchar_t, mvadd_wch), used
+// for the level map's block characters. Linux builds link -lncursesw.
+#define NCURSES_WIDECHAR 1
 #include <ncurses.h>
 
 #include <game.h>
@@ -17,28 +20,42 @@ void player_tick(void);
 enum
 {
   PAIR_LIT = 1,        // tiles in view
-  PAIR_FRAME           // the map editor's pen-down frame
+  PAIR_PEN,            // the map editor's status bar while the pen is down
+  PAIR_FRAME           // the frame around the quarter indicator
 };
 
 void curses_setup(void);
 // Let everything else act after the player's move: count the turn, then
-// monsters, the worn amulet, and the player's view.
+// monsters attack or wander, then the worn amulet and the player's view.
 void end_turn(void);
 // Move the player to level `depth`, building it on the first visit. Going
 // down arrives on its up staircase (on level 1, the start spot); going up
 // arrives on its down staircase. Monsters don't get a move.
 void go_to_level(int depth);
 // Show a printf-style message on the message line until the next key.
+// Messages from the same key add up, two spaces apart, as far as the
+// line has room.
 void message(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 // Clear the message line; called before each key is handled.
 void clear_message(void);
 // True if something has been said since the message line was cleared.
 bool message_shown(void);
-// Draw lv's map and monsters as the player has seen them, from the top
-// left of the screen. Used by the game and the map editor.
-void draw_level(const Level *lv);
+// The top left map tile of the screen-sized quarter holding (x, y): the
+// part of the level shown while the player (or the editor's cursor) is
+// there.
+void view_origin(int x, int y, int *left, int *top);
+// Draw the VIEW_W by VIEW_H part of lv's map whose top left tile is
+// (left, top), with its monsters, as the player has seen it. Used by the
+// game and the map editor.
+void draw_level(const Level *lv, int left, int top);
+// Clear the screen and draw the game: the player's quarter of the map,
+// the status line and the message line.
+void redraw(void);
 // Draw the message line.
 void draw_message(void);
+// 'M': the whole level at half size, then wait for any key. Takes no
+// turn; the caller's next redraw restores the map.
+void show_level_map(void);
 void game_loop(void);
 
 void close_game(void);
@@ -56,6 +73,17 @@ void monsters_remark(void);
 // starting at tree[0], until a choice ends it or Esc is pressed. The
 // caller's next redraw restores the map.
 void run_dialogue(const char *name, const DialogueNode *tree);
+
+// combat.c functions
+// Walking into a hostile monster: attack it, maybe killing it. Uses a
+// turn.
+void player_attack(int16_t id);
+// One round of monster attacks: every hostile monster next to the
+// player that can act this round attacks it; called from end_turn. The
+// player may die, leaving hp at 0.
+void monsters_attack(void);
+// True if a hostile monster is on one of the 8 tiles around the player.
+bool hostile_next_to_player(void);
 
 // editor.c functions
 // Run the map editor until the user quits; started with -e. Opens the

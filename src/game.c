@@ -1,20 +1,34 @@
 #include <game.h>
 
 #include <stdlib.h>
+#include <string.h>
 
 const MonsterType monster_types[M_COUNT] = {
-  [M_GOBLIN] = { .name = "goblin", .glyph = 'g', .max_hp = 5, .frequency = 6 },
-  [M_HELIOS] = {
-    .name = "Helios", .glyph = 'g', .max_hp = 5, .lines = helios_lines,
-    .dialogue = helios_talk
+  [M_GOBLIN] = {
+    .name = "goblin", .glyph = 'g', .max_hp = 5, .damage = 2, .speed = 1.0f,
+    .frequency = 6
   },
-  [M_ORC]    = { .name = "orc",    .glyph = 'o', .max_hp = 8,  .frequency = 3 },
-  [M_TROLL]  = { .name = "troll",  .glyph = 'T', .max_hp = 15, .frequency = 1 },
+  [M_HELIOS] = {
+    .name = "Helios", .glyph = 'g', .max_hp = 5, .speed = 1.0f, .peaceful = true,
+    .lines = helios_lines, .dialogue = helios_talk
+  },
+  [M_ORC] = {
+    .name = "orc", .glyph = 'o', .max_hp = 8, .damage = 3, .speed = 1.0f,
+    .frequency = 3
+  },
+  [M_TROLL] = {
+    .name = "troll", .glyph = 'T', .max_hp = 15, .damage = 5, .speed = 1.0f,
+    .frequency = 1
+  },
+  [M_GIANT_ANT] = {
+    .name = "giant ant", .glyph = 'a', .max_hp = 4, .damage = 2, .speed = 1.5f,
+    .frequency = 3, .group_chance = 75, .group_min = 2, .group_max = 3
+  },
 };
 
-// Monsters placed on each new level.
-#define MONSTERS_MIN 1
-#define MONSTERS_MAX 3
+// Monsters placed on each new level, which is four screens big.
+#define MONSTERS_MIN 3
+#define MONSTERS_MAX 8
 
 
 // A random monster kind, each picked in proportion to its frequency.
@@ -75,6 +89,10 @@ const ItemType item_types[I_COUNT] = {
 // a one-tile lane for a corridor.
 #define ROOM_GAP 3
 
+// Fewest rooms a level tries for; a level is four screens big, so fewer
+// would leave whole screens empty.
+#define ROOMS_MIN 8
+
 // Random placements tried per wanted room before giving up on it.
 #define ROOM_TRIES 50
 
@@ -125,21 +143,6 @@ static bool in_inner_map(int x, int y)
   return x > 0 && x < MAP_W - 1 && y > 0 && y < MAP_H - 1;
 }
 
-// Inside any room's floor or walls.
-static bool in_room_area(const Level *lv, int x, int y)
-{
-  for (int i = 0; i < lv->room_count; i++)
-  {
-    const Room *r = &lv->rooms[i];
-
-    if (x >= r->x - 1 && x <= r->x + r->w &&
-        y >= r->y - 1 && y <= r->y + r->h)
-      return true;
-  }
-
-  return false;
-}
-
 // True if (x, y) or any of its 8 neighbours is corridor or door.
 static bool near_passage(const Level *lv, int x, int y)
 {
@@ -168,10 +171,25 @@ static bool near_passage(const Level *lv, int x, int y)
 // from every room and not touching any existing corridor or door.
 static void find_open_tiles(const Level *lv, bool open[MAP_H][MAP_W])
 {
+  // Mark every room's floor and walls first, rather than checking each
+  // tile against every room.
+  static bool room_area[MAP_H][MAP_W];
+
+  memset(room_area, 0, sizeof room_area);
+
+  for (int i = 0; i < lv->room_count; i++)
+  {
+    const Room *r = &lv->rooms[i];
+
+    for (int y = r->y - 1; y <= r->y + r->h; y++)
+      for (int x = r->x - 1; x <= r->x + r->w; x++)
+        room_area[y][x] = true;
+  }
+
   for (int y = 0; y < MAP_H; y++)
     for (int x = 0; x < MAP_W; x++)
       open[y][x] = in_inner_map(x, y) &&
-                   !in_room_area(lv, x, y) &&
+                   !room_area[y][x] &&
                    !near_passage(lv, x, y);
 }
 
@@ -240,7 +258,9 @@ static int find_doors(const Level *lv, const bool open[MAP_H][MAP_W],
 // there is no such path.
 static bool connect_rooms(Level *lv, const Room *a, const Room *b)
 {
-  bool open[MAP_H][MAP_W];
+  // The arrays here are static because together they're too big to put
+  // on the stack comfortably: several times the size of the map.
+  static bool open[MAP_H][MAP_W];
   find_open_tiles(lv, open);
 
   int a_doors[MAX_DOORS], a_exits[MAX_DOORS];
@@ -249,11 +269,11 @@ static bool connect_rooms(Level *lv, const Room *a, const Room *b)
   int nb = find_doors(lv, open, b, b_doors, b_exits);
 
   // For each exit tile, the door it belongs to, or NONE.
-  int a_door_at[TILE_COUNT], b_door_at[TILE_COUNT];
+  static int a_door_at[TILE_COUNT], b_door_at[TILE_COUNT];
   // Tile each tile was reached from: NONE for a start tile, UNSEEN if the
   // search hasn't got there.
   enum { UNSEEN = -2 };
-  int came_from[TILE_COUNT];
+  static int came_from[TILE_COUNT];
 
   for (int i = 0; i < TILE_COUNT; i++)
   {
@@ -267,7 +287,7 @@ static bool connect_rooms(Level *lv, const Room *a, const Room *b)
 
   // Breadth-first search starting from all of a's exits at once, so the
   // first of b's exits it reaches gives the shortest corridor overall.
-  int queue[TILE_COUNT];
+  static int queue[TILE_COUNT];
   int head = 0, tail = 0;
 
   for (int i = 0; i < na; i++)
@@ -420,8 +440,14 @@ static void place_rooms(Level *lv, int wanted)
     Room r;
     r.w = rand_range(ROOM_MIN_W, ROOM_MAX_W);
     r.h = rand_range(ROOM_MIN_H, ROOM_MAX_H);
-    r.x = rand_range(1, MAP_W - 1 - r.w);
-    r.y = rand_range(1, MAP_H - 1 - r.h);
+
+    // Keep the room, walls included, inside one screen-sized quarter of
+    // the map, so the flip-screen view never cuts a room in half.
+    int quarter_x = rand_range(0, MAP_W / VIEW_W - 1) * VIEW_W;
+    int quarter_y = rand_range(0, MAP_H / VIEW_H - 1) * VIEW_H;
+
+    r.x = rand_range(quarter_x + 1, quarter_x + VIEW_W - 1 - r.w);
+    r.y = rand_range(quarter_y + 1, quarter_y + VIEW_H - 1 - r.h);
 
     // Rooms at least ROUNDED_MIN_W wide, so the top and bottom walls keep
     // a door spot, can have rounded corners. About half of them are fully
@@ -550,7 +576,7 @@ void level_init(Level *lv, int depth)
   // one. A single room needs no corridors, so the last resort always works.
   for (int attempt = 0; ; attempt++)
   {
-    int wanted = attempt < LEVEL_TRIES ? rand_range(1, MAX_ROOMS) : 1;
+    int wanted = attempt < LEVEL_TRIES ? rand_range(ROOMS_MIN, MAX_ROOMS) : 1;
 
     place_rooms(lv, wanted);
 
@@ -571,13 +597,76 @@ void level_init(Level *lv, int depth)
   }
 }
 
+// How far from the first of a group the others may be placed, in tiles.
+#define GROUP_SPREAD 3
+
+// Put a monster of the given kind on a free floor tile as close to (x, y)
+// as there is one, at most GROUP_SPREAD tiles away; never on the stairs
+// or the up staircase's spot. Returns its index, or NONE if there's no
+// room.
+static int16_t monster_spawn_near(Level *lv, uint8_t type, int x, int y)
+{
+  // Try each ring of tiles around (x, y) in turn, nearest first, picking
+  // a random free tile in the first ring that has one.
+  for (int dist = 1; dist <= GROUP_SPREAD; dist++)
+  {
+    int free_x[8 * GROUP_SPREAD], free_y[8 * GROUP_SPREAD];
+    int n = 0;
+
+    for (int ty = y - dist; ty <= y + dist; ty++)
+    {
+      for (int tx = x - dist; tx <= x + dist; tx++)
+      {
+        bool on_ring = abs(tx - x) == dist || abs(ty - y) == dist;
+
+        if (on_ring && level_can_enter(lv, tx, ty) &&
+            lv->tiles[ty][tx].terrain == T_FLOOR &&
+            (tx != lv->up_x || ty != lv->up_y))
+        {
+          free_x[n] = tx;
+          free_y[n] = ty;
+          n++;
+        }
+      }
+    }
+
+    if (n > 0)
+    {
+      int pick = rand_range(0, n - 1);
+
+      return monster_spawn(lv, type, free_x[pick], free_y[pick]);
+    }
+  }
+
+  return NONE;
+}
+
+// One pick of a new level's monsters: a monster of a random kind in a
+// random room, sometimes with others of its kind around it.
+static void spawn_monster_or_group(Level *lv)
+{
+  uint8_t kind = random_monster_kind();
+  const MonsterType *type = &monster_types[kind];
+  int16_t first = monster_spawn_in_room(lv, kind);
+
+  if (first == NONE || rand_range(1, 100) > type->group_chance)
+    return;
+
+  int size = rand_range(type->group_min, type->group_max);
+  const Monster *m = &lv->monsters[first];
+
+  for (int i = 1; i < size; i++)
+    monster_spawn_near(lv, kind, m->x, m->y);
+}
+
 void level_populate(Level *lv)
 {
   int x, y;
+  // A group counts as one, so levels with groups have more monsters.
   int monsters = rand_range(MONSTERS_MIN, MONSTERS_MAX);
 
   for (int i = 0; i < monsters; i++)
-    monster_spawn_in_room(lv, random_monster_kind());
+    spawn_monster_or_group(lv);
 
   // random_room_tile only picks plain floor, so coins never land on the
   // stairs; avoiding up_x/up_y also keeps them off level 1's start spot.
@@ -735,6 +824,50 @@ void monster_move(Level *lv, int16_t id, int x, int y)
   lv->tiles[y][x].monster = id;
 }
 
+void monster_kill(Level *lv, int16_t id)
+{
+  Monster *m = &lv->monsters[id];
+
+  lv->tiles[m->y][m->x].monster = NONE;
+  m->alive = false;
+}
+
+bool monster_next_to(const Level *lv, int16_t id, int px, int py)
+{
+  const Monster *m = &lv->monsters[id];
+
+  return m->alive && !monster_types[m->type].peaceful &&
+         abs(m->x - px) <= 1 && abs(m->y - py) <= 1;
+}
+
+void monsters_gain_energy(Level *lv)
+{
+  for (int i = 0; i < MAX_MONSTERS; i++)
+    if (lv->monsters[i].alive)
+      lv->monsters[i].energy += monster_types[lv->monsters[i].type].speed;
+}
+
+bool monster_can_act(const Level *lv, int16_t id)
+{
+  return lv->monsters[id].alive && lv->monsters[id].energy >= 1.0f;
+}
+
+bool monsters_ready(const Level *lv)
+{
+  for (int16_t i = 0; i < MAX_MONSTERS; i++)
+    if (monster_can_act(lv, i))
+      return true;
+
+  return false;
+}
+
+void monsters_spend_energy(Level *lv)
+{
+  for (int16_t i = 0; i < MAX_MONSTERS; i++)
+    if (monster_can_act(lv, i))
+      lv->monsters[i].energy -= 1.0f;
+}
+
 void monsters_wander(Level *lv, int px, int py)
 {
   static const int dx[8] = { -1,  0,  1, -1, 1, -1, 0, 1 };
@@ -744,7 +877,7 @@ void monsters_wander(Level *lv, int px, int py)
   {
     Monster *m = &lv->monsters[i];
 
-    if (!m->alive)
+    if (!monster_can_act(lv, i) || monster_next_to(lv, i, px, py))
       continue;
 
     int dir = rand() % 8;

@@ -1,5 +1,7 @@
 #include <a.h>
 
+#include <stdlib.h>
+
 
 void init_player(Player *p, int x, int y)
 {
@@ -17,6 +19,8 @@ void init_player(Player *p, int x, int y)
 void player_tick(void)
 {
   Player *p = &game.player;
+  if (game.turn % 10 == 0 && p->hp < p->max_hp)
+      p->hp++;
 
   if (p->amulet == NONE)
     return;
@@ -118,6 +122,44 @@ static bool player_step(int dx, int dy)
   return true;
 }
 
+// A step into a peaceful monster: half the time it lets the player past and the
+// two swap places, otherwise it stays put. Either way it uses a turn, so
+// trying again isn't free.
+static void bump_monster(int16_t id, int dx, int dy)
+{
+  const MonsterType *type = &monster_types[game.level->monsters[id].type];
+
+  if (rand() % 2 == 0)
+  {
+    message("%s%s lets you past.", monster_the(type), type->name);
+    monster_move(game.level, id, game.player.x, game.player.y);
+    player_step(dx, dy);   // ends the turn
+    return;
+  }
+
+  message("%s%s won't let you past.", monster_the(type), type->name);
+  end_turn();
+}
+
+// A direction key: step that way, attack the hostile monster that's
+// there, or try to swap places with the peaceful one. Runs use
+// player_step instead, so they stop at monsters.
+static void walk(int dx, int dy)
+{
+  int x = game.player.x + dx;
+  int y = game.player.y + dy;
+
+  int16_t id = x >= 0 && x < MAP_W && y >= 0 && y < MAP_H ?
+               game.level->tiles[y][x].monster : NONE;
+
+  if (id == NONE)
+    player_step(dx, dy);
+  else if (monster_types[game.level->monsters[id].type].peaceful)
+    bump_monster(id, dx, dy);
+  else
+    player_attack(id);
+}
+
 static bool items_here(void)
 {
   return game.level->tiles[game.player.y][game.player.x].first_item != NONE;
@@ -151,6 +193,7 @@ static void pick_up(void)
   message("%c - %s.", 'a' + slot, item_types[it->type].name);
   end_turn();
 }
+
 
 // List the pack over the top of the map under `prompt`, then wait for a
 // key. Returns the pack slot of the letter pressed, or NONE for any key
@@ -256,6 +299,16 @@ static bool on_corridor(void)
   return game.level->tiles[game.player.y][game.player.x].terrain == T_CORRIDOR;
 }
 
+// Milliseconds to wait after each step of a run, so it can be seen.
+#define RUN_STEP_DELAY 10
+
+// Show a run's latest step, then wait a moment before the next.
+static void show_run_step(void)
+{
+  redraw();
+  napms(RUN_STEP_DELAY);
+}
+
 // Walk along the corridor the player is in until leaving it. At each tile
 // the way on is the one non-wall neighbour (up, down, left or right; the
 // corridors are built from those steps) not already passed. The walk
@@ -293,6 +346,10 @@ static void follow_corridor(bool passed[MAP_H][MAP_W], int steps)
 
     passed[game.player.y][game.player.x] = true;
     steps++;
+    show_run_step();
+
+    if (hostile_next_to_player())
+      return;
   }
 }
 
@@ -318,6 +375,11 @@ static void run(int dx, int dy)
   {
     passed[game.player.y][game.player.x] = true;
     steps++;
+    show_run_step();
+
+    // Stop next to an enemy, so a run never walks on while being hit.
+    if (hostile_next_to_player())
+      return;
 
     // Stop on stairs so a run doesn't carry the player past them.
     uint8_t t = game.level->tiles[game.player.y][game.player.x].terrain;
@@ -341,8 +403,8 @@ static void show_help(void)
   static const char *const lines[] = {
     "Commands",
     "",
-    "  y k u     move one step; diagonals with y u b n",
-    "  h   l",
+    "  y k u     move one step; diagonals with y u b n; walk into",
+    "  h   l     an enemy to attack it",
     "  b j n",
     "",
     "  g + dir   run until something is in the way, then follow",
@@ -354,6 +416,7 @@ static void show_help(void)
     "  t         talk: hold a conversation with someone next to you",
     "  ,         pick up an item",
     "  i         show inventory",
+    "  M         map of the whole level",
     "  P         put on an amulet",
     "  R         take off your amulet",
     "",
@@ -397,6 +460,8 @@ void handle_input(int input)
     pick_up();
   else if (input == 'i')
     show_inventory();
+  else if (input == 'M')
+    show_level_map();
   else if (input == 'P')
     put_on();
   else if (input == 'R')
@@ -407,8 +472,8 @@ void handle_input(int input)
     talk();
   else if (input == '?')
     show_help();
+  else if (input == '.')
+    end_turn();
   else if (key_direction(input, &dx, &dy))
-  {
-    player_step(dx, dy);
-  }
+    walk(dx, dy);
 }

@@ -24,7 +24,7 @@
 #define PATH_LEN 128
 
 // The message line, where file names are typed in.
-#define PROMPT_ROW (MAP_H + 1)
+#define PROMPT_ROW (VIEW_H + 1)
 
 // Most tiles on an L-shaped corridor: across the map and down it.
 #define PATH_MAX_LEN (MAP_W + MAP_H)
@@ -78,7 +78,7 @@ static void new_map(void)
 // Returns false, with the reason on the message line, if it does.
 static bool open_map(const char *path)
 {
-  char err[MAP_W + 1];
+  char err[VIEW_W + 1];
 
   if (!map_load(&lv, path, err, sizeof err))
   {
@@ -496,9 +496,15 @@ static void move_key(int key)
 
 // ---- Screen ----
 
-static void highlight(int x, int y)
+// Top left map tile of the quarter on screen: the one holding the cursor.
+static int view_left, view_top;
+
+// Show map tile (x, y) in reverse, if it's on screen.
+static void highlight(int x, int y, attr_t attr)
 {
-  mvchgat(y, x, 1, A_REVERSE, 0, NULL);
+  if (x >= view_left && x < view_left + VIEW_W &&
+      y >= view_top && y < view_top + VIEW_H)
+    mvchgat(y - view_top, x - view_left, 1, attr, 0, NULL);
 }
 
 // Show where the pending room's walls or corridor will go.
@@ -514,7 +520,7 @@ static void draw_preview(void)
     for (int y = y1; y <= y2; y++)
       for (int x = x1; x <= x2; x++)
         if (x == x1 || x == x2 || y == y1 || y == y2)
-          highlight(x, y);
+          highlight(x, y, A_REVERSE);
   }
   else if (pending == PENDING_CORRIDOR)
   {
@@ -523,45 +529,39 @@ static void draw_preview(void)
                           xs, ys);
 
     for (int i = 0; i < n; i++)
-      highlight(xs[i], ys[i]);
+      highlight(xs[i], ys[i], A_REVERSE);
   }
 }
 
-// While the pen is down, draw a green frame over the map's outer wall,
-// which the editor never changes. Rooms' walls along the edge are hidden
-// under it until the pen goes up.
-static void draw_pen_frame(void)
-{
-  if (!pen_down)
-    return;
-
-  chtype attr = COLOR_PAIR(PAIR_FRAME) | A_BOLD;
-
-  mvhline(0, 1, ACS_HLINE | attr, MAP_W - 2);
-  mvhline(MAP_H - 1, 1, ACS_HLINE | attr, MAP_W - 2);
-  mvvline(1, 0, ACS_VLINE | attr, MAP_H - 2);
-  mvvline(1, MAP_W - 1, ACS_VLINE | attr, MAP_H - 2);
-  mvaddch(0, 0, ACS_ULCORNER | attr);
-  mvaddch(0, MAP_W - 1, ACS_URCORNER | attr);
-  mvaddch(MAP_H - 1, 0, ACS_LLCORNER | attr);
-  mvaddch(MAP_H - 1, MAP_W - 1, ACS_LRCORNER | attr);
-}
-
+// The quarter of the map holding the cursor, like the game's flip-screen
+// view, then the status line under it. While the pen is down the status
+// line is a full-width green bar, so painting mode can't be missed.
 static void draw_editor(void)
 {
-  draw_level(&lv);
-  draw_pen_frame();
+  view_origin(cur_x, cur_y, &view_left, &view_top);
+  draw_level(&lv, view_left, view_top);
   draw_preview();
   // Drawn last, so the cursor stands out from a preview: bold as well.
-  mvchgat(cur_y, cur_x, 1, A_REVERSE | A_BOLD, 0, NULL);
+  highlight(cur_x, cur_y, A_REVERSE | A_BOLD);
 
   const char *tool = moving ? "  Moving room: Enter to place, Esc to cancel"
                    : pending == PENDING_ROOM     ? "  Room: r to finish"
                    : pending == PENDING_CORRIDOR ? "  Corridor: c to finish"
                    : "";
+  char status[VIEW_W + 1];
 
-  mvprintw(MAP_H, 0, "Editor  Brush: %s  Pen: %s  (%d,%d)%s",
-           terrain_names[brush], pen_down ? "down" : "up", cur_x, cur_y, tool);
+  snprintf(status, sizeof status, "Editor  Brush: %s  Pen: %s  (%d,%d)%s",
+           terrain_names[brush], pen_down ? "DOWN" : "up", cur_x, cur_y, tool);
+
+  if (pen_down)
+    attron(COLOR_PAIR(PAIR_PEN) | A_BOLD);
+
+  // Padded to the full width, so the green bar spans the screen.
+  mvprintw(VIEW_H, 0, "%-*s", VIEW_W, status);
+
+  if (pen_down)
+    attroff(COLOR_PAIR(PAIR_PEN) | A_BOLD);
+
   draw_message();
 }
 
@@ -590,7 +590,7 @@ static void show_editor_help(void)
     "  < >       brush: up stairs, down stairs (one of each per map)",
     "  space     paint the tile under the cursor",
     "  p         pen down/up: paint every tile the cursor moves over;",
-    "            a green frame shows while the pen is down",
+    "            the status line turns green while the pen is down",
     "  +         put a door on the tile under the cursor",
     "",
     "  r         room: press at one corner, then at the opposite one",
@@ -674,7 +674,7 @@ static bool ask_path(const char *prompt, char out[PATH_LEN])
 static void save_map(void)
 {
   char path[PATH_LEN];
-  char err[MAP_W + 1];
+  char err[VIEW_W + 1];
 
   if (!ask_path("Save to:", path))
     return;
@@ -818,8 +818,9 @@ void run_editor(const char *path)
   // Esc cancels a tool; don't wait the default second for it.
   set_escdelay(25);
 
-  cur_x = MAP_W / 2;
-  cur_y = MAP_H / 2;
+  // In the middle of the top left quarter.
+  cur_x = VIEW_W / 2;
+  cur_y = VIEW_H / 2;
   new_map();
 
   if (path == NULL)

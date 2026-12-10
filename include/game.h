@@ -5,11 +5,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MAP_W        80
-#define MAP_H        21
+// The screen shows one screen-sized quarter of a level at a time (flip
+// screen): VIEW_W by VIEW_H tiles. A level is 2 by 2 quarters.
+#define VIEW_W       80
+#define VIEW_H       21
+#define MAP_W        (2 * VIEW_W)
+#define MAP_H        (2 * VIEW_H)
 #define MAX_MONSTERS 64
 #define MAX_ITEMS    128
-#define MAX_ROOMS    6
+#define MAX_ROOMS    20
 #define MAX_DEPTH    10   // levels in the dungeon
 #define NONE         (-1)
 
@@ -38,6 +42,7 @@ typedef enum
   M_HELIOS,            // a goblin called Helios, who can talk
   M_ORC,
   M_TROLL,
+  M_GIANT_ANT,         // fast: acts twice a turn
   M_COUNT              // number of monster types; keep last
 } MonsterKind;
 
@@ -69,6 +74,21 @@ typedef struct
   const char *name;
   char        glyph;
   int         max_hp;
+  // Most damage one hit does; each hit does 1 to `damage`.
+  int         damage;
+  // How many times it acts (attacks or moves) each turn on average; the
+  // player acts once. 1.5 acts once, then twice, and so on; 0.5 acts
+  // every other turn. Halves and quarters add up exactly; tenths drift.
+  float       speed;
+  // Never attacks; walking into it tries to swap places instead of
+  // attacking it.
+  bool        peaceful;
+  // Percent chance that it turns up on a new level in a group of
+  // group_min to group_max of its kind, itself included; 0 for always
+  // alone.
+  int         group_chance;
+  int         group_min;
+  int         group_max;
   // Things it can say, ending with NULL; NULL if it can't talk.
   const char *const *lines;
   // A conversation tree for the c command, used instead of `lines`; NULL
@@ -92,6 +112,7 @@ typedef struct
   int     x;
   int     y;
   int     hp;
+  float   energy;      // actions it has built up; it acts while it has 1
 } Monster;
 
 // Every concrete item, in one flat list. Its class and subtype are in
@@ -209,8 +230,9 @@ typedef struct
   long   turn;                  // turns taken so far
 } Game;
 
-// Build a new level for `depth` (1 to MAX_DEPTH): 1 to MAX_ROOMS small
-// rooms joined by corridors, with solid wall everywhere else and no
+// Build a new level for `depth` (1 to MAX_DEPTH): up to MAX_ROOMS small
+// rooms, each inside one screen-sized quarter of the map, joined by
+// corridors, with solid wall everywhere else and no
 // monsters or items. The up staircase goes in the first room and the down
 // staircase in the room furthest from it, except that the first level has
 // no up staircase and the deepest has no down one. Uses rand(), so seed it
@@ -259,9 +281,31 @@ int16_t monster_spawn(Level *lv, uint8_t type, int x, int y);
 // including whether the player or another monster is at (x, y).
 void monster_move(Level *lv, int16_t id, int x, int y);
 
-// Each living monster tries one step in a random direction (of 8).
-// If that square is a wall, another monster or the player at (px, py),
-// it stays put this turn. Uses rand(), so seed it with srand() first.
+// Remove monster id from the level.
+void monster_kill(Level *lv, int16_t id);
+
+// True if monster id is hostile and on one of the 8 tiles around (px, py).
+bool monster_next_to(const Level *lv, int16_t id, int px, int py);
+
+// Start of a turn's monster actions: every living monster gains its
+// speed in energy.
+void monsters_gain_energy(Level *lv);
+
+// True if monster id is alive and has the energy to act this round.
+bool monster_can_act(const Level *lv, int16_t id);
+
+// True if any monster can still act this turn.
+bool monsters_ready(const Level *lv);
+
+// End of a round of monster actions: every monster that could act uses
+// up 1 energy.
+void monsters_spend_energy(Level *lv);
+
+// One round of monster moves: each monster that can act tries one step
+// in a random direction (of 8). If that square is a wall, another
+// monster or the player at (px, py), it stays put this round. Hostile
+// monsters next to the player stay put too, since they attack instead.
+// Uses rand(), so seed it with srand() first.
 void monsters_wander(Level *lv, int px, int py);
 
 // How far the player can see, in tiles.

@@ -145,9 +145,9 @@ void monsters_remark(void)
 #define REPLY_ROWS 3
 
 // Box size, borders included: the NPC's line, a blank row, then a row
-// for each choice. It sits over the bottom of the map.
+// for each choice. It sits over the bottom of the map on screen.
 #define BOX_H (2 + REPLY_ROWS + 1 + MAX_CHOICES)
-#define BOX_W MAP_W
+#define BOX_W VIEW_W
 
 // Where text starts inside the box, and how wide it may be.
 #define TEXT_COL 2
@@ -193,7 +193,7 @@ static int wrap_text(WINDOW *win, int row, int col, int width, const char *text)
 void run_dialogue(const char *name, const DialogueNode *tree)
 {
   static const char hint[] = " press a letter, or Esc to leave ";
-  WINDOW *win = newwin(BOX_H, BOX_W, MAP_H - BOX_H, 0);
+  WINDOW *win = newwin(BOX_H, BOX_W, VIEW_H - BOX_H, 0);
   int node = 0;
 
   while (node != DIALOGUE_END)
