@@ -1,6 +1,7 @@
 #include <a.h>
 
 #include <stdlib.h>
+#include <string.h>
 
 
 void init_player(Player *p, int x, int y)
@@ -11,14 +12,49 @@ void init_player(Player *p, int x, int y)
   p->hp = p->max_hp;
   p->crowns = 0;
   p->amulet = NONE;
+  p->poison = 0;
+  p->weapon = NONE;
+  p->armor = NONE;
+  p->xp = 0;
+  p->level = 1;
 
   for (int i = 0; i < PACK_SIZE; i++)
     p->pack[i] = (Item){ .used = false, .next = NONE };
 }
 
+// Poison does 1 damage every this many turns while it lasts.
+#define POISON_PERIOD 2
+
+// One turn of poison, if the player is poisoned: maybe 1 damage, and one
+// turn less of it.
+static void poison_tick(Player *p)
+{
+  if (p->poison == 0)
+    return;
+
+  if (game.turn % POISON_PERIOD == 0)
+    p->hp--;
+
+  p->poison--;
+
+  if (p->hp <= 0)
+  {
+    p->hp = 0;
+    p->poison = 0;
+    message("You die of poison...");
+  }
+  else if (p->poison == 0)
+    message("You feel better.");
+}
+
 void player_tick(void)
 {
   Player *p = &game.player;
+
+  poison_tick(p);
+
+  if (p->hp == 0)
+    return;
   if (game.turn % 10 == 0 && p->hp < p->max_hp)
       p->hp++;
 
@@ -116,7 +152,11 @@ static bool player_step(int dx, int dy)
   int16_t id = game.level->tiles[y][x].first_item;
 
   if (id != NONE)
-    message("You see here a %s.", item_types[game.level->items[id].type].name);
+  {
+    const char *name = item_types[game.level->items[id].type].name;
+
+    message("You see here %s %s.", strchr("aeiou", name[0]) ? "an" : "a", name);
+  }
 
   end_turn();
   return true;
@@ -212,8 +252,12 @@ static int choose_from_pack(const char *prompt)
     if (!it->used)
       continue;
 
-    mvprintw(row++, 0, " %c - %s%s", 'a' + i, item_types[it->type].name,
-             i == game.player.amulet ? " (worn)" : "");
+    const char *note = i == game.player.amulet ||
+                       i == game.player.armor  ? " (worn)"
+                     : i == game.player.weapon ? " (wielded)"
+                     : "";
+
+    mvprintw(row++, 0, " %c - %s%s", 'a' + i, item_types[it->type].name, note);
     clrtoeol();
   }
 
@@ -278,6 +322,80 @@ static void put_on(void)
   }
 }
 
+// 'w': wield a weapon from the pack in place of any other. Uses a turn
+// if it works.
+static void wield(void)
+{
+  if (pack_empty())
+  {
+    message("You aren't carrying anything.");
+    return;
+  }
+
+  int slot = choose_from_pack("Wield which item?");
+
+  if (slot == NONE)
+    return;
+
+  const ItemType *type = &item_types[game.player.pack[slot].type];
+
+  if (type->item_class != IC_WEAPON)
+    message("You can't wield that.");
+  else if (slot == game.player.weapon)
+    message("You're already wielding that.");
+  else
+  {
+    game.player.weapon = slot;
+    message("You wield the %s.", type->name);
+    end_turn();
+  }
+}
+
+// 'W': wear armor from the pack in place of any other. Uses a turn if it
+// works.
+static void wear(void)
+{
+  if (pack_empty())
+  {
+    message("You aren't carrying anything.");
+    return;
+  }
+
+  int slot = choose_from_pack("Wear which item?");
+
+  if (slot == NONE)
+    return;
+
+  const ItemType *type = &item_types[game.player.pack[slot].type];
+
+  if (type->item_class != IC_ARMOR)
+    message("You can't wear that.");
+  else if (slot == game.player.armor)
+    message("You're already wearing that.");
+  else
+  {
+    game.player.armor = slot;
+    message("You put on the %s.", type->name);
+    end_turn();
+  }
+}
+
+// 'T': take off the worn armor. Uses a turn.
+static void take_off_armor(void)
+{
+  if (game.player.armor == NONE)
+  {
+    message("You aren't wearing any armor.");
+    return;
+  }
+
+  const Item *it = &game.player.pack[game.player.armor];
+
+  game.player.armor = NONE;
+  message("You take off the %s.", item_types[it->type].name);
+  end_turn();
+}
+
 // 'R': take off the worn amulet. Uses a turn.
 static void remove_amulet(void)
 {
@@ -301,6 +419,13 @@ static bool on_corridor(void)
 
 // Milliseconds to wait after each step of a run, so it can be seen.
 #define RUN_STEP_DELAY 10
+
+// True if a run must stop: an enemy is next to the player, or the player
+// has died (of poison, say) on the way.
+static bool run_interrupted(void)
+{
+  return game.player.hp <= 0 || hostile_next_to_player();
+}
 
 // Show a run's latest step, then wait a moment before the next.
 static void show_run_step(void)
@@ -348,7 +473,7 @@ static void follow_corridor(bool passed[MAP_H][MAP_W], int steps)
     steps++;
     show_run_step();
 
-    if (hostile_next_to_player())
+    if (run_interrupted())
       return;
   }
 }
@@ -378,7 +503,7 @@ static void run(int dx, int dy)
     show_run_step();
 
     // Stop next to an enemy, so a run never walks on while being hit.
-    if (hostile_next_to_player())
+    if (run_interrupted())
       return;
 
     // Stop on stairs so a run doesn't carry the player past them.
@@ -409,16 +534,16 @@ static void show_help(void)
     "",
     "  g + dir   run until something is in the way, then follow",
     "            a corridor to its end",
-    "  >         go down the stairs",
-    "  <         go up the stairs",
+    "  > / <     go down / up the stairs",
     "",
     "  c         chat: hear a remark from someone next to you",
     "  t         talk: hold a conversation with someone next to you",
     "  ,         pick up an item",
     "  i         show inventory",
     "  M         map of the whole level",
-    "  P         put on an amulet",
-    "  R         take off your amulet",
+    "  w         wield a weapon",
+    "  W / T     wear / take off armor",
+    "  P / R     put on / take off an amulet",
     "",
     "  ?         this help",
     "  S         save and quit",
@@ -464,6 +589,12 @@ void handle_input(int input)
     show_level_map();
   else if (input == 'P')
     put_on();
+  else if (input == 'w')
+    wield();
+  else if (input == 'W')
+    wear();
+  else if (input == 'T')
+    take_off_armor();
   else if (input == 'R')
     remove_amulet();
   else if (input == 'c')

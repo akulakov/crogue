@@ -42,7 +42,8 @@ typedef enum
   M_HELIOS,            // a goblin called Helios, who can talk
   M_ORC,
   M_TROLL,
-  M_GIANT_ANT,         // fast: acts twice a turn
+  M_GIANT_ANT,         // fast, and usually in a group
+  M_KILLER_BEE,        // fast, in swarms, and its sting can poison
   M_COUNT              // number of monster types; keep last
 } MonsterKind;
 
@@ -68,6 +69,13 @@ typedef struct
   Choice      choices[MAX_CHOICES];
 } DialogueNode;
 
+// Something extra a monster's hit can do, as well as its damage.
+typedef enum
+{
+  AE_NONE,
+  AE_POISON            // poisons the player for a while; see Player.poison
+} AttackEffect;
+
 // Stats shared by every monster of one kind.
 typedef struct
 {
@@ -83,6 +91,11 @@ typedef struct
   // Never attacks; walking into it tries to swap places instead of
   // attacking it.
   bool        peaceful;
+  // Experience the player gets for killing one.
+  int         xp;
+  // An AttackEffect, and the percent chance that a hit has it.
+  uint8_t     attack_effect;
+  int         effect_chance;
   // Percent chance that it turns up on a new level in a group of
   // group_min to group_max of its kind, itself included; 0 for always
   // alone.
@@ -121,13 +134,19 @@ typedef enum
 {
   I_COIN,              // a pile of crowns
   I_FETISH_HEALTH,     // amulet: regenerates HP while worn
+  I_IRON_DAGGER,       // weapon
+  I_AXE,               // weapon
+  I_LEATHER_ARMOR,     // armor
+  I_STUDDED_ARMOR,     // armor
   I_COUNT              // number of item types; keep last
 } ItemKind;
 
 typedef enum
 {
   IC_COIN,
-  IC_AMULET
+  IC_AMULET,
+  IC_WEAPON,
+  IC_ARMOR
 } ItemClass;
 
 // Kinds of amulet, for ItemType.subtype.
@@ -153,6 +172,14 @@ typedef struct
   uint8_t     subtype;     // an AmuletKind for amulets, else AM_NONE
   uint8_t     effect;      // an Effect, while worn
   int         period;      // FX_REGEN: turns per HP
+  // Weapons, while wielded: `attack` is added to the damage of each of
+  // the player's hits, and each point of `defense` makes monsters' attacks
+  // DEFENSE_STEP percent less likely to hit. Fractions count as a chance
+  // of the next whole point: 3.5 adds 3 or 4 damage, equally often.
+  // Armor, while worn: `defense` is its AC, and works the same way as a
+  // weapon's; the two add up.
+  float       attack;
+  float       defense;
 } ItemType;
 
 extern const ItemType item_types[I_COUNT];
@@ -218,6 +245,11 @@ typedef struct
   // between levels. Only `used`, `type` and `count` matter in the pack.
   Item    pack[PACK_SIZE];
   int16_t amulet;      // pack slot of the worn amulet, or NONE
+  int     poison;      // turns of poison left; 0 if not poisoned
+  int16_t weapon;      // pack slot of the wielded weapon, or NONE
+  int16_t armor;       // pack slot of the worn armor, or NONE
+  int     xp;          // experience from kills, in all
+  int     level;       // experience level, from 1; see gain_xp
 } Player;
 
 typedef struct

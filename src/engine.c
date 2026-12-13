@@ -76,6 +76,7 @@ void curses_setup(void)
     lit_pair = PAIR_LIT;
     init_pair(PAIR_PEN, COLOR_BLACK, COLOR_GREEN);
     init_pair(PAIR_FRAME, COLOR_GREEN, -1);
+    init_pair(PAIR_POISON, COLOR_GREEN, -1);
   }
 }
 
@@ -279,8 +280,28 @@ static void draw_quarters(void)
 // The status line just below the map.
 static void draw_status(void)
 {
-  mvprintw(VIEW_H, 0, "Level: %d  HP: %d/%d  Crowns: %d",
-           game.depth, game.player.hp, game.player.max_hp, game.player.crowns);
+  const Player *p = &game.player;
+  int next = xp_for_next_level();
+
+  // "Depth" for the dungeon level, so it isn't confused with XL, the
+  // experience level.
+  mvprintw(VIEW_H, 0, "Depth: %d  XL: %d  XP: %d", game.depth, p->level, p->xp);
+
+  if (next > 0)
+    printw("/%d", next);
+
+  // AC is the worn armor's alone; a weapon's defense isn't counted in it.
+  float ac = p->armor == NONE ? 0.0f
+                              : item_types[p->pack[p->armor].type].defense;
+
+  printw("  HP: %d/%d  AC: %g  Crowns: %d", p->hp, p->max_hp, ac, p->crowns);
+
+  if (game.player.poison > 0)
+  {
+    attron(COLOR_PAIR(PAIR_POISON) | A_BOLD);
+    addstr("  Poisoned");
+    attroff(COLOR_PAIR(PAIR_POISON) | A_BOLD);
+  }
 }
 
 // The player's quarter of the map with the player on top, then the status

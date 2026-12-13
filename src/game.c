@@ -6,7 +6,7 @@
 const MonsterType monster_types[M_COUNT] = {
   [M_GOBLIN] = {
     .name = "goblin", .glyph = 'g', .max_hp = 5, .damage = 2, .speed = 1.0f,
-    .frequency = 6
+    .xp = 2, .frequency = 6
   },
   [M_HELIOS] = {
     .name = "Helios", .glyph = 'g', .max_hp = 5, .speed = 1.0f, .peaceful = true,
@@ -14,15 +14,20 @@ const MonsterType monster_types[M_COUNT] = {
   },
   [M_ORC] = {
     .name = "orc", .glyph = 'o', .max_hp = 8, .damage = 3, .speed = 1.0f,
-    .frequency = 3
+    .xp = 5, .frequency = 3
   },
   [M_TROLL] = {
     .name = "troll", .glyph = 'T', .max_hp = 15, .damage = 5, .speed = 1.0f,
-    .frequency = 1
+    .xp = 15, .frequency = 1
   },
   [M_GIANT_ANT] = {
     .name = "giant ant", .glyph = 'a', .max_hp = 4, .damage = 2, .speed = 1.5f,
-    .frequency = 3, .group_chance = 75, .group_min = 2, .group_max = 3
+    .xp = 3, .frequency = 3, .group_chance = 75, .group_min = 2, .group_max = 3
+  },
+  [M_KILLER_BEE] = {
+    .name = "killer bee", .glyph = 'b', .max_hp = 2, .damage = 1, .speed = 2.0f,
+    .xp = 3, .frequency = 2, .attack_effect = AE_POISON, .effect_chance = 25,
+    .group_chance = 75, .group_min = 2, .group_max = 3
   },
 };
 
@@ -64,10 +69,42 @@ const ItemType item_types[I_COUNT] = {
     .name = "fetish of health", .glyph = '"', .item_class = IC_AMULET,
     .subtype = AM_FETISH, .effect = FX_REGEN, .period = 10
   },
+  [I_IRON_DAGGER] = {
+    .name = "iron dagger", .glyph = ')', .item_class = IC_WEAPON,
+    .subtype = AM_NONE, .effect = FX_NONE, .attack = 2.0f, .defense = 2.0f
+  },
+  [I_AXE] = {
+    .name = "axe", .glyph = ')', .item_class = IC_WEAPON,
+    .subtype = AM_NONE, .effect = FX_NONE, .attack = 3.5f, .defense = 1.5f
+  },
+  [I_LEATHER_ARMOR] = {
+    .name = "leather armor", .glyph = '[', .item_class = IC_ARMOR,
+    .subtype = AM_NONE, .effect = FX_NONE, .defense = 2.0f
+  },
+  [I_STUDDED_ARMOR] = {
+    .name = "studded leather armor", .glyph = '[', .item_class = IC_ARMOR,
+    .subtype = AM_NONE, .effect = FX_NONE, .defense = 3.0f
+  },
 };
 
-// One level in this many gets an amulet.
+// A random item kind of the given ItemClass, each kind equally likely.
+static uint8_t random_item_of_class(uint8_t item_class)
+{
+  uint8_t kinds[I_COUNT];
+  int n = 0;
+
+  for (int i = 0; i < I_COUNT; i++)
+    if (item_types[i].item_class == item_class)
+      kinds[n++] = i;
+
+  return kinds[rand() % n];
+}
+
+// One level in this many gets an amulet, a weapon, or armor; each is
+// rolled separately.
 #define AMULET_CHANCE 4
+#define WEAPON_CHANCE 3
+#define ARMOR_CHANCE  3
 
 // Piles of crowns per level, and the most crowns in one pile.
 #define COIN_PILES_MIN 0
@@ -99,6 +136,10 @@ const ItemType item_types[I_COUNT] = {
 // Whole levels tried before falling back to a single room, which always
 // works. Each try rerolls the room count and placement.
 #define LEVEL_TRIES 200
+
+// Most corridors added once every room can be reached, so that a level has
+// loops and not just one way between rooms.
+#define EXTRA_CORRIDORS 4
 
 // Upper bound on doors a room can offer: one per wall tile along its four
 // sides (fewer in practice, since spots next to corners are skipped).
@@ -354,12 +395,14 @@ static bool connect_rooms(Level *lv, const Room *a, const Room *b)
 // Join all rooms into one network, trying the closest pairs first
 // (Kruskal's algorithm). A pair is skipped if its rooms are already
 // connected, or if no corridor fits; a later, longer pair may then join
-// them instead. Returns true if every room ended up connected.
+// them instead. Then add up to EXTRA_CORRIDORS more, again closest first,
+// between rooms with no corridor of their own yet. Returns true if every
+// room ended up connected.
 static bool connect_all_rooms(Level *lv)
 {
   int n = lv->room_count;
 
-  typedef struct { int a, b, dist; } Pair;
+  typedef struct { int a, b, dist; bool joined; } Pair;
   Pair pairs[MAX_ROOMS * (MAX_ROOMS - 1) / 2];
   int pair_count = 0;
 
@@ -371,7 +414,7 @@ static bool connect_all_rooms(Level *lv)
       const Room *b = &lv->rooms[j];
       int ddx = (a->x + a->w / 2) - (b->x + b->w / 2);
       int ddy = (a->y + a->h / 2) - (b->y + b->h / 2);
-      Pair p = { i, j, abs(ddx) + abs(ddy) };
+      Pair p = { i, j, abs(ddx) + abs(ddy), false };
 
       // Insertion sort, shortest distance first.
       int k = pair_count++;
@@ -404,6 +447,8 @@ static bool connect_all_rooms(Level *lv)
     if (!connect_rooms(lv, &lv->rooms[pairs[i].a], &lv->rooms[pairs[i].b]))
       continue;
 
+    pairs[i].joined = true;
+
     for (int r = 0; r < n; r++)
       if (group[r] == gb)
         group[r] = ga;
@@ -411,7 +456,19 @@ static bool connect_all_rooms(Level *lv)
     groups--;
   }
 
-  return groups == 1;
+  if (groups > 1)
+    return false;
+
+  int extra = 0;
+
+  for (int i = 0; i < pair_count && extra < EXTRA_CORRIDORS; i++)
+  {
+    if (!pairs[i].joined &&
+        connect_rooms(lv, &lv->rooms[pairs[i].a], &lv->rooms[pairs[i].b]))
+      extra++;
+  }
+
+  return true;
 }
 
 // Fill the map with wall and place up to `wanted` rooms. Rooms stay
@@ -659,6 +716,20 @@ static void spawn_monster_or_group(Level *lv)
     monster_spawn_near(lv, kind, m->x, m->y);
 }
 
+// One time in `chance`, put a random item of the given ItemClass in a
+// random room.
+static void maybe_spawn_item(Level *lv, uint8_t item_class, int chance)
+{
+  if (rand() % chance != 0)
+    return;
+
+  const Room *r = &lv->rooms[rand_range(0, lv->room_count - 1)];
+  int x, y;
+
+  random_room_tile(lv, r, lv->up_x, lv->up_y, &x, &y);
+  item_spawn(lv, random_item_of_class(item_class), 1, x, y);
+}
+
 void level_populate(Level *lv)
 {
   int x, y;
@@ -680,21 +751,9 @@ void level_populate(Level *lv)
     item_spawn(lv, I_COIN, rand_range(1, COIN_PILE_MAX), x, y);
   }
 
-  if (rand() % AMULET_CHANCE == 0)
-  {
-    // Pick one of the amulet kinds at random.
-    uint8_t amulets[I_COUNT];
-    int n = 0;
-
-    for (int i = 0; i < I_COUNT; i++)
-      if (item_types[i].item_class == IC_AMULET)
-        amulets[n++] = i;
-
-    const Room *r = &lv->rooms[rand_range(0, lv->room_count - 1)];
-
-    random_room_tile(lv, r, lv->up_x, lv->up_y, &x, &y);
-    item_spawn(lv, amulets[rand_range(0, n - 1)], 1, x, y);
-  }
+  maybe_spawn_item(lv, IC_AMULET, AMULET_CHANCE);
+  maybe_spawn_item(lv, IC_WEAPON, WEAPON_CHANCE);
+  maybe_spawn_item(lv, IC_ARMOR, ARMOR_CHANCE);
 }
 
 int16_t item_spawn(Level *lv, uint8_t type, int count, int x, int y)

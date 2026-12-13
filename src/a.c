@@ -7,11 +7,15 @@
 
 Game game;
 
+// Killer bees added to level 1 on a debug start.
+#define DEBUG_BEES 5
+
 static void new_game(bool debug_start);
 
 int main(int argc, char **argv)
 {
-  // -d: debug start, with a fetish of health already in the pack.
+  // -d: debug start, with a fetish of health already in the pack and
+  // killer bees on level 1.
   bool debug_start = false;
   // -e [file]: open the map editor instead of the game, on that map file
   // if one is given.
@@ -91,6 +95,13 @@ static void new_game(bool debug_start)
   game.depth = 0;
   go_to_level(1);
   monster_spawn_in_room(game.level, M_HELIOS);
+
+  // Debug start: 5 extra killer bees on level 1, in random rooms, for
+  // trying out poison.
+  if (debug_start)
+    for (int i = 0; i < DEBUG_BEES; i++)
+      monster_spawn_in_room(game.level, M_KILLER_BEE);
+
   // Helios may already be in view; the first draw should show him.
   level_update_fov(game.level, game.player.x, game.player.y, FOV_RADIUS);
   message("Press ? for help.");

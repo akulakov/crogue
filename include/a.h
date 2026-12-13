@@ -21,7 +21,8 @@ enum
 {
   PAIR_LIT = 1,        // tiles in view
   PAIR_PEN,            // the map editor's status bar while the pen is down
-  PAIR_FRAME           // the frame around the quarter indicator
+  PAIR_FRAME,          // the frame around the quarter indicator
+  PAIR_POISON          // "Poisoned" on the status line
 };
 
 void curses_setup(void);
@@ -82,6 +83,9 @@ void player_attack(int16_t id);
 // player that can act this round attacks it; called from end_turn. The
 // player may die, leaving hp at 0.
 void monsters_attack(void);
+// Total experience the player needs for the next experience level, or 0
+// at the highest level.
+int xp_for_next_level(void);
 // True if a hostile monster is on one of the 8 tiles around the player.
 bool hostile_next_to_player(void);
 
