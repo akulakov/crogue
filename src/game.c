@@ -1,40 +1,63 @@
 #include <game.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 const MonsterType monster_types[M_COUNT] = {
   [M_GOBLIN] = {
     .name = "goblin", .glyph = 'g', .max_hp = 5, .damage = 2, .speed = 1.0f,
-    .xp = 2, .frequency = 6
+    .xp = 2, .frequency = 6, .tinnable = false
   },
   [M_HELIOS] = {
     .name = "Helios", .glyph = 'g', .max_hp = 5, .speed = 1.0f, .peaceful = true,
-    .lines = helios_lines, .dialogue = helios_talk
+    .lines = helios_lines, .dialogue = helios_talk, .tinnable = false
   },
   [M_ORC] = {
     .name = "orc", .glyph = 'o', .max_hp = 8, .damage = 3, .speed = 1.0f,
-    .xp = 5, .frequency = 3
+    .xp = 5, .frequency = 3, .tinnable = false
   },
   [M_TROLL] = {
     .name = "troll", .glyph = 'T', .max_hp = 15, .damage = 5, .speed = 1.0f,
-    .xp = 15, .frequency = 1
+    .xp = 15, .frequency = 1, .tinnable = false
   },
   [M_GIANT_ANT] = {
     .name = "giant ant", .glyph = 'a', .max_hp = 4, .damage = 2, .speed = 1.5f,
-    .xp = 3, .frequency = 3, .group_chance = 75, .group_min = 2, .group_max = 3
+    .xp = 3, .frequency = 3, .group_chance = 75, .group_min = 2, .group_max = 3, .tinnable = true
   },
   [M_KILLER_BEE] = {
     .name = "killer bee", .glyph = 'b', .max_hp = 2, .damage = 1, .speed = 2.0f,
     .xp = 3, .frequency = 2, .attack_effect = AE_POISON, .effect_chance = 25,
-    .group_chance = 75, .group_min = 2, .group_max = 3
+    .resists = RESIST_POISON,
+    .group_chance = 75, .group_min = 2, .group_max = 3, .tinnable = true
+  },
+  [M_ACID_BLOB] = {
+    .name = "acid blob", .glyph = 'B', .max_hp = 6, .damage = 2, .speed = 0.5f,
+    .xp = 4, .frequency = 3, .attack_effect = AE_ACID, .effect_chance = 50, .tinnable = true
+  },
+  [M_WINTER_WOLF] = {
+    .name = "winter wolf", .glyph = 'd', .max_hp = 12, .damage = 4,
+    .speed = 1.25f, .xp = 12, .frequency = 1, .attack_effect = AE_COLD,
+    .effect_chance = 33, .resists = RESIST_COLD, .tinnable = true
+  },
+  [M_GAS_SPORE] = {
+    .name = "gas spore", .glyph = 'e', .max_hp = 3, .damage = 0, .speed = 0.5f,
+    .xp = 3, .frequency = 2, .explodes = true, .tinnable = false
+  },
+  [M_BLUE_JELLY] = {
+    .name = "blue jelly", .glyph = 'j', .max_hp = 10, .damage = 0, .speed = 0.0f,
+    .xp = 6, .frequency = 2, .passive = AE_COLD,
+    .resists = RESIST_COLD | RESIST_POISON, .tinnable = true
+  },
+  [M_MIMIC] = {
+    .name = "mimic", .glyph = 'm', .max_hp = 15, .damage = 6, .speed = 0.5f,
+    .xp = 12, .frequency = 1, .mimics = true, .tinnable = false
   },
 };
 
 // Monsters placed on each new level, which is four screens big.
 #define MONSTERS_MIN 3
 #define MONSTERS_MAX 8
-
 
 // A random monster kind, each picked in proportion to its frequency.
 static uint8_t random_monster_kind(void)
@@ -54,7 +77,16 @@ static uint8_t random_monster_kind(void)
       return i;
   }
 
-  return M_GOBLIN;   // not reached
+  return M_GIANT_ANT;   // not reached
+}
+
+static uint8_t random_tinnable_monster(void) {
+  for (int n=0; n<10; n++) {
+      uint8_t i = random_monster_kind();
+      if (monster_types[i].tinnable)
+          return i;
+  }
+  return M_GIANT_ANT;
 }
 
 // Random spots tried when placing a monster before giving up.
@@ -85,7 +117,52 @@ const ItemType item_types[I_COUNT] = {
     .name = "studded leather armor", .glyph = '[', .item_class = IC_ARMOR,
     .subtype = AM_NONE, .effect = FX_NONE, .defense = 3.0f
   },
+  [I_FOOD_RATION] = {
+    .name = "food ration", .glyph = '%', .item_class = IC_FOOD,
+    .subtype = AM_NONE, .effect = FX_NONE, .nutrition = 800
+  },
+  [I_TIN] = {
+    .name = "tin", .glyph = '%', .item_class = IC_FOOD,
+    .subtype = AM_NONE, .effect = FX_NONE, .nutrition = 100
+  },
 };
+
+// What each level of corrosion takes off an item's attack and defense.
+#define CORROSION_STEP 0.5f
+
+static float corroded(float value, const Item *it)
+{
+  value -= it->corrosion * CORROSION_STEP;
+  return value > 0.0f ? value : 0.0f;
+}
+
+float item_attack(const Item *it)
+{
+  return corroded(item_types[it->type].attack, it);
+}
+
+float item_defense(const Item *it)
+{
+  return corroded(item_types[it->type].defense, it);
+}
+
+const char *item_condition(const Item *it)
+{
+  static const char *const conditions[MAX_CORROSION + 1] = {
+    "", "corroded ", "very corroded ", "thoroughly corroded "
+  };
+
+  return conditions[it->corrosion];
+}
+
+void item_name(const Item *it, char *buf, size_t size)
+{
+  int len = snprintf(buf, size, "%s%s", item_condition(it),
+                     item_types[it->type].name);
+
+  if (it->type == I_TIN && len >= 0 && (size_t)len < size)
+    snprintf(buf + len, size - len, " of %s", monster_types[it->content].name);
+}
 
 // A random item kind of the given ItemClass, each kind equally likely.
 static uint8_t random_item_of_class(uint8_t item_class)
@@ -100,11 +177,13 @@ static uint8_t random_item_of_class(uint8_t item_class)
   return kinds[rand() % n];
 }
 
-// One level in this many gets an amulet, a weapon, or armor; each is
-// rolled separately.
+// One level in this many gets an amulet, a weapon, armor, a food ration,
+// or a tin; each is rolled separately.
 #define AMULET_CHANCE 4
 #define WEAPON_CHANCE 3
 #define ARMOR_CHANCE  3
+#define FOOD_CHANCE   1
+#define TIN_CHANCE    2
 
 // Piles of crowns per level, and the most crowns in one pile.
 #define COIN_PILES_MIN 0
@@ -654,14 +733,11 @@ void level_init(Level *lv, int depth)
   }
 }
 
-// How far from the first of a group the others may be placed, in tiles.
+// How far from (x, y) monster_spawn_near may place a monster, in tiles.
 #define GROUP_SPREAD 3
 
-// Put a monster of the given kind on a free floor tile as close to (x, y)
-// as there is one, at most GROUP_SPREAD tiles away; never on the stairs
-// or the up staircase's spot. Returns its index, or NONE if there's no
-// room.
-static int16_t monster_spawn_near(Level *lv, uint8_t type, int x, int y)
+int16_t monster_spawn_near(Level *lv, uint8_t type, int x, int y,
+                           int avoid_x, int avoid_y)
 {
   // Try each ring of tiles around (x, y) in turn, nearest first, picking
   // a random free tile in the first ring that has one.
@@ -678,7 +754,8 @@ static int16_t monster_spawn_near(Level *lv, uint8_t type, int x, int y)
 
         if (on_ring && level_can_enter(lv, tx, ty) &&
             lv->tiles[ty][tx].terrain == T_FLOOR &&
-            (tx != lv->up_x || ty != lv->up_y))
+            (tx != lv->up_x || ty != lv->up_y) &&
+            (tx != avoid_x || ty != avoid_y))
         {
           free_x[n] = tx;
           free_y[n] = ty;
@@ -713,7 +790,15 @@ static void spawn_monster_or_group(Level *lv)
   const Monster *m = &lv->monsters[first];
 
   for (int i = 1; i < size; i++)
-    monster_spawn_near(lv, kind, m->x, m->y);
+    monster_spawn_near(lv, kind, m->x, m->y, NONE, NONE);
+}
+
+// A random spot for an item: plain floor in a random room.
+static void random_item_spot(Level *lv, int *x, int *y)
+{
+  const Room *r = &lv->rooms[rand_range(0, lv->room_count - 1)];
+
+  random_room_tile(lv, r, lv->up_x, lv->up_y, x, y);
 }
 
 // One time in `chance`, put a random item of the given ItemClass in a
@@ -723,11 +808,20 @@ static void maybe_spawn_item(Level *lv, uint8_t item_class, int chance)
   if (rand() % chance != 0)
     return;
 
-  const Room *r = &lv->rooms[rand_range(0, lv->room_count - 1)];
   int x, y;
 
-  random_room_tile(lv, r, lv->up_x, lv->up_y, &x, &y);
+  random_item_spot(lv, &x, &y);
   item_spawn(lv, random_item_of_class(item_class), 1, x, y);
+}
+
+int16_t tin_spawn(Level *lv, int x, int y)
+{
+  int16_t id = item_spawn(lv, I_TIN, 1, x, y);
+
+  if (id != NONE)
+    lv->items[id].content = random_tinnable_monster();
+
+  return id;
 }
 
 void level_populate(Level *lv)
@@ -754,6 +848,20 @@ void level_populate(Level *lv)
   maybe_spawn_item(lv, IC_AMULET, AMULET_CHANCE);
   maybe_spawn_item(lv, IC_WEAPON, WEAPON_CHANCE);
   maybe_spawn_item(lv, IC_ARMOR, ARMOR_CHANCE);
+
+  // Rations and tins are both food, so they're placed by kind rather than
+  // by class.
+  if (rand() % FOOD_CHANCE == 0)
+  {
+    random_item_spot(lv, &x, &y);
+    item_spawn(lv, I_FOOD_RATION, 1, x, y);
+  }
+
+  if (rand() % TIN_CHANCE == 0)
+  {
+    random_item_spot(lv, &x, &y);
+    tin_spawn(lv, x, y);
+  }
 }
 
 int16_t item_spawn(Level *lv, uint8_t type, int count, int x, int y)
@@ -863,7 +971,8 @@ int16_t monster_spawn(Level *lv, uint8_t type, int x, int y)
         .type = type,
         .x = x,
         .y = y,
-        .hp = monster_types[type].max_hp
+        .hp = monster_types[type].max_hp,
+        .disguise = monster_types[type].mimics ? rand() % I_COUNT : NONE
       };
       lv->tiles[y][x].monster = i;
       return i;
@@ -896,7 +1005,7 @@ bool monster_next_to(const Level *lv, int16_t id, int px, int py)
   const Monster *m = &lv->monsters[id];
 
   return m->alive && !monster_types[m->type].peaceful &&
-         abs(m->x - px) <= 1 && abs(m->y - py) <= 1;
+         m->disguise == NONE && abs(m->x - px) <= 1 && abs(m->y - py) <= 1;
 }
 
 void monsters_gain_energy(Level *lv)
@@ -936,7 +1045,8 @@ void monsters_wander(Level *lv, int px, int py)
   {
     Monster *m = &lv->monsters[i];
 
-    if (!monster_can_act(lv, i) || monster_next_to(lv, i, px, py))
+    if (!monster_can_act(lv, i) || monster_next_to(lv, i, px, py) ||
+        m->disguise != NONE)
       continue;
 
     int dir = rand() % 8;

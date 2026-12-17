@@ -44,6 +44,11 @@ typedef enum
   M_TROLL,
   M_GIANT_ANT,         // fast, and usually in a group
   M_KILLER_BEE,        // fast, in swarms, and its sting can poison
+  M_ACID_BLOB,         // slow, and its acid can corrode weapons and armor
+  M_WINTER_WOLF,       // fast and tough, and its icy breath does extra damage
+  M_GAS_SPORE,         // slow and harmless, but explodes when killed
+  M_BLUE_JELLY,        // never moves; hitting it chills you, and it divides
+  M_MIMIC,             // looks like an item until the player steps into it
   M_COUNT              // number of monster types; keep last
 } MonsterKind;
 
@@ -73,8 +78,17 @@ typedef struct
 typedef enum
 {
   AE_NONE,
-  AE_POISON            // poisons the player for a while; see Player.poison
+  AE_POISON,           // poisons the player for a while; see Player.poison
+  AE_ACID,             // corrodes the wielded weapon or the worn armor
+  AE_COLD              // extra cold damage, 1 to COLD_DAMAGE
 } AttackEffect;
+
+// Resistances, as bits for MonsterType.resists and Player.resists.
+enum
+{
+  RESIST_COLD   = 1,
+  RESIST_POISON = 2
+};
 
 // Stats shared by every monster of one kind.
 typedef struct
@@ -82,7 +96,8 @@ typedef struct
   const char *name;
   char        glyph;
   int         max_hp;
-  // Most damage one hit does; each hit does 1 to `damage`.
+  // Most damage one hit does; each hit does 1 to `damage`. 0 for a
+  // monster that never attacks.
   int         damage;
   // How many times it acts (attacks or moves) each turn on average; the
   // player acts once. 1.5 acts once, then twice, and so on; 0.5 acts
@@ -110,6 +125,17 @@ typedef struct
   // How often it turns up on new levels compared with other kinds; 0
   // for monsters placed by hand, like Helios.
   int         frequency;
+  // Blows up when killed, hurting everything in the 3x3 square around it.
+  bool        explodes;
+  // An AttackEffect that hurts the player for attacking it in melee, such
+  // as AE_COLD; AE_NONE for none.
+  uint8_t     passive;
+  // RESIST_ bits. Eating a tin of it may give the player one of them.
+  uint8_t     resists;
+  bool tinnable;
+  // Turns up disguised as a random item, and keeps still until the
+  // player tries to step onto it; see Monster.disguise.
+  bool        mimics;
 } MonsterType;
 
 extern const MonsterType monster_types[M_COUNT];
@@ -126,6 +152,10 @@ typedef struct
   int     y;
   int     hp;
   float   energy;      // actions it has built up; it acts while it has 1
+  // The ItemKind a mimic is drawn as while hidden, or NONE once it's
+  // shown itself (and for every other monster). A hidden mimic doesn't
+  // move or attack, and doesn't count as a hostile next to the player.
+  int16_t disguise;
 } Monster;
 
 // Every concrete item, in one flat list. Its class and subtype are in
@@ -138,6 +168,8 @@ typedef enum
   I_AXE,               // weapon
   I_LEATHER_ARMOR,     // armor
   I_STUDDED_ARMOR,     // armor
+  I_FOOD_RATION,       // food
+  I_TIN,               // food: a tin of some monster's meat; see Item.content
   I_COUNT              // number of item types; keep last
 } ItemKind;
 
@@ -146,7 +178,8 @@ typedef enum
   IC_COIN,
   IC_AMULET,
   IC_WEAPON,
-  IC_ARMOR
+  IC_ARMOR,
+  IC_FOOD
 } ItemClass;
 
 // Kinds of amulet, for ItemType.subtype.
@@ -180,6 +213,8 @@ typedef struct
   // weapon's; the two add up.
   float       attack;
   float       defense;
+  // Food: turns of hunger one serving takes away.
+  int         nutrition;
 } ItemType;
 
 extern const ItemType item_types[I_COUNT];
@@ -191,8 +226,26 @@ typedef struct
   int     x;
   int     y;
   int     count;       // how many are in this stack, e.g. crowns in a pile
+  int     corrosion;   // acid damage, 0 to MAX_CORROSION; see item_attack
+  int     content;     // I_TIN: the MonsterKind inside
   int16_t next;        // next item on the same tile, or NONE
 } Item;
+
+// Most times acid can corrode one item.
+#define MAX_CORROSION 3
+
+// An item's attack and defense after corrosion: each level of it takes
+// CORROSION_STEP (in game.c) off both, though never below 0.
+float item_attack(const Item *it);
+float item_defense(const Item *it);
+
+// What goes before the item's name for its corrosion, with a space after
+// it, such as "very corroded "; "" if it has none.
+const char *item_condition(const Item *it);
+
+// The item's full name, with its condition and, for a tin, what's in it:
+// "very corroded axe", "tin of blue jelly".
+void item_name(const Item *it, char *buf, size_t size);
 
 // Inventory slots, one per letter a to z.
 #define PACK_SIZE 26
@@ -248,8 +301,10 @@ typedef struct
   int     poison;      // turns of poison left; 0 if not poisoned
   int16_t weapon;      // pack slot of the wielded weapon, or NONE
   int16_t armor;       // pack slot of the worn armor, or NONE
+  int     nutrition;   // turns until hunger sets in further; see hunger_stage
   int     xp;          // experience from kills, in all
   int     level;       // experience level, from 1; see gain_xp
+  uint8_t resists;     // RESIST_ bits, gained from tins
 } Player;
 
 typedef struct
@@ -279,6 +334,10 @@ void level_populate(Level *lv);
 // Put a stack of `count` items of the given kind on top of the pile at
 // (x, y). Returns its index, or NONE if all item slots are in use.
 int16_t item_spawn(Level *lv, uint8_t type, int count, int x, int y);
+
+// Put a tin of a random monster kind, picked like the level's monsters,
+// at (x, y). Returns its index, or NONE if all item slots are in use.
+int16_t tin_spawn(Level *lv, int x, int y);
 
 // Remove every pile of coins at (x, y) and return how many crowns they
 // held (0 if none). Other items there stay.
@@ -315,6 +374,13 @@ void monster_move(Level *lv, int16_t id, int x, int y);
 
 // Remove monster id from the level.
 void monster_kill(Level *lv, int16_t id);
+
+// Put a monster of the given kind on a free floor tile as close to (x, y)
+// as there is one, at most a few tiles away; never on the stairs, the
+// up staircase's spot, or (avoid_x, avoid_y), such as the player's tile
+// (NONE, NONE for nothing). Returns its index, or NONE if there's no room.
+int16_t monster_spawn_near(Level *lv, uint8_t type, int x, int y,
+                           int avoid_x, int avoid_y);
 
 // True if monster id is hostile and on one of the 8 tiles around (px, py).
 bool monster_next_to(const Level *lv, int16_t id, int px, int py);

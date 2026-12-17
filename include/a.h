@@ -13,16 +13,31 @@ void init_player(Player *p, int x, int y);
 // Act on one key. Each move the player makes uses up a turn, so a single
 // key (like g + direction) can take several turns.
 void handle_input(int input);
-// Apply the worn amulet's effect for this turn; called from end_turn.
+// One turn of poison, hunger, regeneration and the worn amulet; called
+// from end_turn.
 void player_tick(void);
+// How hungry the player is: 0 when not hungry, then 1 Hungry, 2 Hungrier,
+// 3 Very Hungry.
+int hunger_stage(void);
+// The name of a hunger stage, "" for 0.
+const char *hunger_name(int stage);
+// The percent of max HP and of damage the player has at the current
+// hunger stage: 100 when not hungry, down to 80 when very hungry.
+int hunger_percent(void);
+// The player's max HP after hunger. Use this, not Player.max_hp, which is
+// the max HP when not hungry.
+int player_max_hp(void);
 
 // Colour pairs, set up in curses_setup.
 enum
 {
   PAIR_LIT = 1,        // tiles in view
   PAIR_PEN,            // the map editor's status bar while the pen is down
-  PAIR_FRAME,          // the frame around the quarter indicator
-  PAIR_POISON          // "Poisoned" on the status line
+  PAIR_QUARTER_HERE,   // the quarter indicator: the player's quarter,
+  PAIR_QUARTER_SEEN,   // quarters explored before,
+  PAIR_QUARTER_UNSEEN, // and quarters not seen yet
+  PAIR_POISON,         // "Poisoned" on the status line
+  PAIR_EXPLOSION       // the flash of an explosion
 };
 
 void curses_setup(void);
@@ -86,8 +101,19 @@ void monsters_attack(void);
 // Total experience the player needs for the next experience level, or 0
 // at the highest level.
 int xp_for_next_level(void);
+// Percent chance that the player's attack hits.
+float player_hit_chance(void);
+// The wielded weapon's defense plus the worn armor's.
+float player_defense(void);
+// Percent chance that a monster's attack on the player hits.
+float monster_hit_chance(void);
+// Least and most damage one of the player's hits can do now.
+void player_damage_range(int *least, int *most);
 // True if a hostile monster is on one of the 8 tiles around the player.
 bool hostile_next_to_player(void);
+// The player tried to step onto the hidden mimic `id`: it shows itself,
+// attacks at once, and the player's turn ends.
+void mimic_reveal(int16_t id);
 
 // editor.c functions
 // Run the map editor until the user quits; started with -e. Opens the

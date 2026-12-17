@@ -1,8 +1,90 @@
 #include <a.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+
+// Hunger: nutrition goes down by 1 a turn, to no lower than 0, and food
+// adds to it, up to NUTRITION_MAX. Below each threshold the player is a
+// stage hungrier, and has a smaller percent of max HP and damage.
+#define NUTRITION_START  1200
+#define NUTRITION_MAX    1500
+#define HUNGRY_BELOW     300
+#define HUNGRIER_BELOW   150
+#define VERY_HUNGRY_AT   0
+
+static const int hunger_percents[4] = { 100, 95, 90, 80 };
+
+static int stage_for(int nutrition)
+{
+  return nutrition <= VERY_HUNGRY_AT ? 3
+       : nutrition < HUNGRIER_BELOW  ? 2
+       : nutrition < HUNGRY_BELOW    ? 1
+       : 0;
+}
+
+int hunger_stage(void)
+{
+  return stage_for(game.player.nutrition);
+}
+
+const char *hunger_name(int stage)
+{
+  static const char *const names[4] = {
+    "", "Hungry", "Hungrier", "Very Hungry"
+  };
+
+  return names[stage];
+}
+
+int hunger_percent(void)
+{
+  return hunger_percents[hunger_stage()];
+}
+
+int player_max_hp(void)
+{
+  // Rounded to the nearest point.
+  return (game.player.max_hp * hunger_percent() + 50) / 100;
+}
+
+// Change nutrition, and when that changes the hunger stage, scale HP by
+// the same amount as max HP, both down and back up. A living player keeps
+// at least 1 HP.
+static void set_nutrition(int nutrition)
+{
+  Player *p = &game.player;
+  int old_percent = hunger_percent();
+
+  p->nutrition = nutrition;
+
+  int new_percent = hunger_percent();
+
+  if (new_percent == old_percent || p->hp <= 0)
+    return;
+
+  p->hp = (p->hp * new_percent + old_percent / 2) / old_percent;
+
+  if (p->hp < 1)
+    p->hp = 1;
+
+  if (p->hp > player_max_hp())
+    p->hp = player_max_hp();
+
+  static const char *const warnings[4] = {
+    "", "You are getting hungry.", "You are hungrier.", "You are very hungry!"
+  };
+
+  if (new_percent < old_percent)
+    message("%s", warnings[hunger_stage()]);
+}
+
+static void hunger_tick(Player *p)
+{
+  if (p->nutrition > 0)
+    set_nutrition(p->nutrition - 1);
+}
 
 void init_player(Player *p, int x, int y)
 {
@@ -15,6 +97,8 @@ void init_player(Player *p, int x, int y)
   p->poison = 0;
   p->weapon = NONE;
   p->armor = NONE;
+  p->nutrition = NUTRITION_START;
+  p->resists = 0;
   p->xp = 0;
   p->level = 1;
 
@@ -51,11 +135,18 @@ void player_tick(void)
 {
   Player *p = &game.player;
 
+  // Killed during the monsters' moves: don't die of poison as well.
+  if (p->hp <= 0)
+    return;
+
   poison_tick(p);
 
   if (p->hp == 0)
     return;
-  if (game.turn % 10 == 0 && p->hp < p->max_hp)
+
+  hunger_tick(p);
+
+  if (game.turn % 10 == 0 && p->hp < player_max_hp())
       p->hp++;
 
   if (p->amulet == NONE)
@@ -66,7 +157,7 @@ void player_tick(void)
   switch (type->effect)
   {
     case FX_REGEN:
-      if (game.turn % type->period == 0 && p->hp < p->max_hp)
+      if (game.turn % type->period == 0 && p->hp < player_max_hp())
         p->hp++;
       break;
     default:
@@ -128,12 +219,32 @@ static bool key_direction(int key, int *dx, int *dy)
   return true;
 }
 
-// Move one tile if nothing is in the way, ending the turn. Returns false,
-// using no turn, if a wall or monster blocks it.
+// If a hidden mimic is at (x, y), it shows itself and attacks, using the
+// player's turn, and this returns true.
+static bool ambushed_at(int x, int y)
+{
+  if (x < 0 || x >= MAP_W || y < 0 || y >= MAP_H)
+    return false;
+
+  int16_t id = game.level->tiles[y][x].monster;
+
+  if (id == NONE || game.level->monsters[id].disguise == NONE)
+    return false;
+
+  mimic_reveal(id);
+  return true;
+}
+
+// Move one tile if nothing is in the way, ending the turn. Returns false
+// if a wall or monster blocks it, using no turn unless it was a hidden
+// mimic, which attacks.
 static bool player_step(int dx, int dy)
 {
   int x = game.player.x + dx;
   int y = game.player.y + dy;
+
+  if (ambushed_at(x, y))
+    return false;
 
   if (!level_can_enter(game.level, x, y))
     return false;
@@ -153,9 +264,11 @@ static bool player_step(int dx, int dy)
 
   if (id != NONE)
   {
-    const char *name = item_types[game.level->items[id].type].name;
+    char name[80];
 
-    message("You see here %s %s.", strchr("aeiou", name[0]) ? "an" : "a", name);
+    item_name(&game.level->items[id], name, sizeof name);
+    message("You see here %s %s.", strchr("aeiou", name[0]) ? "an" : "a",
+            name);
   }
 
   end_turn();
@@ -188,6 +301,9 @@ static void walk(int dx, int dy)
 {
   int x = game.player.x + dx;
   int y = game.player.y + dy;
+
+  if (ambushed_at(x, y))
+    return;
 
   int16_t id = x >= 0 && x < MAP_W && y >= 0 && y < MAP_H ?
                game.level->tiles[y][x].monster : NONE;
@@ -230,15 +346,31 @@ static void pick_up(void)
   Item *it = &game.player.pack[slot];
 
   level_take_item(game.level, game.player.x, game.player.y, it);
-  message("%c - %s.", 'a' + slot, item_types[it->type].name);
+  char name[80];
+
+  item_name(it, name, sizeof name);
+  message("%c - %s.", 'a' + slot, name);
   end_turn();
 }
 
 
-// List the pack over the top of the map under `prompt`, then wait for a
-// key. Returns the pack slot of the letter pressed, or NONE for any key
-// that isn't a carried item. The caller's next redraw restores the map.
-static int choose_from_pack(const char *prompt)
+// For choose_from_pack and carrying: any item at all.
+#define ANY_CLASS (-1)
+
+// True if a pack slot holds an item of the given ItemClass, or any item
+// for ANY_CLASS.
+static bool fits_class(const Item *it, int item_class)
+{
+  return it->used &&
+         (item_class == ANY_CLASS || item_types[it->type].item_class == item_class);
+}
+
+// List the pack's items of the given ItemClass (or all of them for
+// ANY_CLASS) over the top of the map under `prompt`, then wait for a key.
+// Items keep their own letters. Returns the pack slot of the letter
+// pressed, or NONE for any key that isn't one of the items listed. The
+// caller's next redraw restores the map.
+static int choose_from_pack(const char *prompt, int item_class)
 {
   int row = 0;
 
@@ -249,7 +381,7 @@ static int choose_from_pack(const char *prompt)
   {
     const Item *it = &game.player.pack[i];
 
-    if (!it->used)
+    if (!fits_class(it, item_class))
       continue;
 
     const char *note = i == game.player.amulet ||
@@ -257,7 +389,10 @@ static int choose_from_pack(const char *prompt)
                      : i == game.player.weapon ? " (wielded)"
                      : "";
 
-    mvprintw(row++, 0, " %c - %s%s", 'a' + i, item_types[it->type].name, note);
+    char name[80];
+
+    item_name(it, name, sizeof name);
+    mvprintw(row++, 0, " %c - %s%s", 'a' + i, name, note);
     clrtoeol();
   }
 
@@ -266,53 +401,54 @@ static int choose_from_pack(const char *prompt)
   int key = getch();
   int slot = key - 'a';
 
-  if (slot < 0 || slot >= PACK_SIZE || !game.player.pack[slot].used)
+  if (slot < 0 || slot >= PACK_SIZE ||
+      !fits_class(&game.player.pack[slot], item_class))
     return NONE;
 
   return slot;
 }
 
-static bool pack_empty(void)
+// True if the player carries anything of the given ItemClass, or
+// anything at all for ANY_CLASS.
+static bool carrying(int item_class)
 {
   for (int i = 0; i < PACK_SIZE; i++)
-    if (game.player.pack[i].used)
-      return false;
+    if (fits_class(&game.player.pack[i], item_class))
+      return true;
 
-  return true;
+  return false;
 }
 
 // 'i': show what's carried. Takes no turn.
 static void show_inventory(void)
 {
-  if (pack_empty())
+  if (!carrying(ANY_CLASS))
   {
     message("You aren't carrying anything.");
     return;
   }
 
-  choose_from_pack("You are carrying: (any key to close)");
+  choose_from_pack("You are carrying: (any key to close)", ANY_CLASS);
 }
 
 // 'P': put on an amulet from the pack. Only one can be worn at a time.
 // Uses a turn if it works.
 static void put_on(void)
 {
-  if (pack_empty())
+  if (!carrying(IC_AMULET))
   {
-    message("You aren't carrying anything.");
+    message("You have nothing to put on.");
     return;
   }
 
-  int slot = choose_from_pack("Put on which item?");
+  int slot = choose_from_pack("Put on which item?", IC_AMULET);
 
   if (slot == NONE)
     return;
 
   const ItemType *type = &item_types[game.player.pack[slot].type];
 
-  if (type->item_class != IC_AMULET)
-    message("You can't put that on.");
-  else if (slot == game.player.amulet)
+  if (slot == game.player.amulet)
     message("You're already wearing that.");
   else
   {
@@ -326,22 +462,20 @@ static void put_on(void)
 // if it works.
 static void wield(void)
 {
-  if (pack_empty())
+  if (!carrying(IC_WEAPON))
   {
-    message("You aren't carrying anything.");
+    message("You have nothing to wield.");
     return;
   }
 
-  int slot = choose_from_pack("Wield which item?");
+  int slot = choose_from_pack("Wield which item?", IC_WEAPON);
 
   if (slot == NONE)
     return;
 
   const ItemType *type = &item_types[game.player.pack[slot].type];
 
-  if (type->item_class != IC_WEAPON)
-    message("You can't wield that.");
-  else if (slot == game.player.weapon)
+  if (slot == game.player.weapon)
     message("You're already wielding that.");
   else
   {
@@ -355,22 +489,20 @@ static void wield(void)
 // works.
 static void wear(void)
 {
-  if (pack_empty())
+  if (!carrying(IC_ARMOR))
   {
-    message("You aren't carrying anything.");
+    message("You have nothing to wear.");
     return;
   }
 
-  int slot = choose_from_pack("Wear which item?");
+  int slot = choose_from_pack("Wear which item?", IC_ARMOR);
 
   if (slot == NONE)
     return;
 
   const ItemType *type = &item_types[game.player.pack[slot].type];
 
-  if (type->item_class != IC_ARMOR)
-    message("You can't wear that.");
-  else if (slot == game.player.armor)
+  if (slot == game.player.armor)
     message("You're already wearing that.");
   else
   {
@@ -396,6 +528,73 @@ static void take_off_armor(void)
   end_turn();
 }
 
+// Out of this many tins, TIN_RESIST_ODDS give each resistance the monster
+// inside has: 2 in 15 for cold and 2 in 15 for poison, never both at once.
+#define TIN_RESIST_IN 15
+#define TIN_RESIST_ODDS 2
+
+// Maybe gain one of the resistances of the monster in a tin just eaten.
+static void tin_effect(int kind)
+{
+  static const struct { uint8_t bit; const char *text; } gains[] = {
+    { RESIST_COLD,   "A pleasant warmth spreads through you." },
+    { RESIST_POISON, "Your blood feels strangely clean." }
+  };
+  int roll = rand() % TIN_RESIST_IN;
+
+  for (size_t i = 0; i < sizeof gains / sizeof gains[0]; i++)
+  {
+    // Each resistance has its own TIN_RESIST_ODDS numbers of the roll.
+    bool rolled = roll >= (int)i * TIN_RESIST_ODDS &&
+                  roll < ((int)i + 1) * TIN_RESIST_ODDS;
+
+    if (rolled && (monster_types[kind].resists & gains[i].bit) &&
+        !(game.player.resists & gains[i].bit))
+    {
+      game.player.resists |= gains[i].bit;
+      message("%s", gains[i].text);
+    }
+  }
+}
+
+// 'e': eat food from the pack, unless the player is too full for all of
+// it. Uses a turn if it works.
+static void eat(void)
+{
+  if (!carrying(IC_FOOD))
+  {
+    message("You have nothing to eat.");
+    return;
+  }
+
+  int slot = choose_from_pack("Eat which item?", IC_FOOD);
+
+  if (slot == NONE)
+    return;
+
+  Item *it = &game.player.pack[slot];
+  const ItemType *type = &item_types[it->type];
+  char name[80];
+
+  item_name(it, name, sizeof name);
+
+  if (game.player.nutrition + type->nutrition > NUTRITION_MAX)
+    message("You're too full to eat the %s.", name);
+  else
+  {
+    message("You eat the %s.", name);
+    set_nutrition(game.player.nutrition + type->nutrition);
+
+    if (it->type == I_TIN)
+      tin_effect(it->content);
+
+    if (--it->count <= 0)
+      it->used = false;
+
+    end_turn();
+  }
+}
+
 // 'R': take off the worn amulet. Uses a turn.
 static void remove_amulet(void)
 {
@@ -417,6 +616,11 @@ static bool on_corridor(void)
   return game.level->tiles[game.player.y][game.player.x].terrain == T_CORRIDOR;
 }
 
+static bool on_door(void)
+{
+  return game.level->tiles[game.player.y][game.player.x].terrain == T_DOOR;
+}
+
 // Milliseconds to wait after each step of a run, so it can be seen.
 #define RUN_STEP_DELAY 10
 
@@ -434,18 +638,22 @@ static void show_run_step(void)
   napms(RUN_STEP_DELAY);
 }
 
-// Walk along the corridor the player is in until leaving it. At each tile
-// the way on is the one non-wall neighbour (up, down, left or right; the
-// corridors are built from those steps) not already passed. The walk
-// stops on the first tile off the corridor, such as a door, or before a
-// dead end, a fork or a monster.
+// Walk along the corridor the player is in, or whose door the player is
+// on, until leaving it. At each tile the way on is the one non-wall
+// neighbour (up, down, left or right; the corridors are built from those
+// steps) not already passed. The walk stops on the first tile off the
+// corridor, such as the door at the far end, or before a dead end, a fork
+// or a monster.
 static void follow_corridor(bool passed[MAP_H][MAP_W], int steps)
 {
   static const int dx[4] = { 0, 0, -1, 1 };
   static const int dy[4] = { -1, 1, 0, 0 };
+  bool first = true;
 
-  while (steps < RUN_MAX_STEPS && on_corridor())
+  while (steps < RUN_MAX_STEPS && (on_corridor() || (first && on_door())))
   {
+    first = false;
+
     int ways = 0;
     int step_x = 0;
     int step_y = 0;
@@ -480,7 +688,8 @@ static void follow_corridor(bool passed[MAP_H][MAP_W], int steps)
 
 // g + direction: move that way until a wall or monster is in front. If
 // that leaves the player in a corridor, keep following the corridor to
-// its end.
+// its end. A diagonal run follows the corridor as soon as it steps onto
+// a door or corridor, as if it had come in straight.
 static void run(int dx, int dy)
 {
   // Tiles behind the player count as passed, so a corridor walk never
@@ -515,10 +724,106 @@ static void run(int dx, int dy)
     // Also stop on anything that can be picked up.
     if (items_here())
       return;
+
+    // A diagonal step cuts a corner, so mark the two tiles beside it as
+    // passed too. One may be a corridor tile it skipped, or the room
+    // tile in front of the door, and either would look like a second way
+    // on: a fork, where following stops.
+    if (dx != 0 && dy != 0 && (on_corridor() || on_door()))
+    {
+      passed[game.player.y - dy][game.player.x] = true;
+      passed[game.player.y][game.player.x - dx] = true;
+      follow_corridor(passed, steps);
+      return;
+    }
   }
 
   if (on_corridor())
     follow_corridor(passed, steps);
+}
+
+// The name of the item in a pack slot such as Player.weapon, or "none".
+static void slot_name(int16_t slot, char *buf, size_t size)
+{
+  if (slot == NONE)
+    snprintf(buf, size, "none");
+  else
+    item_name(&game.player.pack[slot], buf, size);
+}
+
+// 'A': show the player's attributes and resistances over the map, then
+// wait for any key. It fills all 24 rows of the screen. Takes no turn; the caller's next redraw restores the
+// map.
+static void show_attributes(void)
+{
+  const Player *p = &game.player;
+  int next = xp_for_next_level();
+  int stage = hunger_stage();
+  int least, most;
+  char name[64];
+  int row = 0;
+
+  erase();
+
+  mvaddstr(row++, 0, "Attributes");
+
+  mvprintw(row++, 2, "%-18s %d", "Experience level", p->level);
+
+  if (next > 0)
+    mvprintw(row++, 2, "%-18s %d (next level at %d)", "Experience", p->xp,
+             next);
+  else
+    mvprintw(row++, 2, "%-18s %d (highest level)", "Experience", p->xp);
+
+  if (player_max_hp() < p->max_hp)
+    mvprintw(row++, 2, "%-18s %d / %d (%d when not hungry)", "Hit points",
+             p->hp, player_max_hp(), p->max_hp);
+  else
+    mvprintw(row++, 2, "%-18s %d / %d", "Hit points", p->hp, p->max_hp);
+
+  if (stage == 0)
+    mvprintw(row++, 2, "%-18s %s", "Hunger", "not hungry");
+  else
+    mvprintw(row++, 2, "%-18s %s (%d%% of max HP and damage)", "Hunger",
+             hunger_name(stage), hunger_percent());
+
+  if (p->poison > 0)
+    mvprintw(row++, 2, "%-18s %d more turns", "Poisoned", p->poison);
+  else
+    mvprintw(row++, 2, "%-18s %s", "Poisoned", "no");
+
+  mvprintw(row++, 2, "%-18s %d", "Depth", game.depth);
+  mvprintw(row++, 2, "%-18s %d", "Crowns", p->crowns);
+  row++;
+
+  mvaddstr(row++, 0, "Equipment");
+  slot_name(p->weapon, name, sizeof name);
+  mvprintw(row++, 2, "%-18s %s", "Weapon", name);
+  slot_name(p->armor, name, sizeof name);
+  mvprintw(row++, 2, "%-18s %s", "Armor", name);
+  slot_name(p->amulet, name, sizeof name);
+  mvprintw(row++, 2, "%-18s %s", "Amulet", name);
+  row++;
+
+  mvaddstr(row++, 0, "Combat");
+  player_damage_range(&least, &most);
+  mvprintw(row++, 2, "%-18s %.0f%%", "Chance to hit", player_hit_chance());
+  mvprintw(row++, 2, "%-18s %d to %d", "Damage per hit", least, most);
+  mvprintw(row++, 2, "%-18s %g (monsters hit you %.0f%% of the time)",
+           "Defense", player_defense(), monster_hit_chance());
+  row++;
+
+  mvaddstr(row++, 0, "Resistances");
+  mvprintw(row++, 2, "%-18s %s", "Cold",
+           p->resists & RESIST_COLD ? "yes" : "no");
+  mvprintw(row++, 2, "%-18s %s", "Poison",
+           p->resists & RESIST_POISON ? "yes" : "no");
+  row++;
+
+  mvaddstr(row, 0, "Press any key to return.");
+
+  refresh();
+  getch();
 }
 
 // '?': list every command over the map, then wait for any key. Takes no
@@ -538,9 +843,10 @@ static void show_help(void)
     "",
     "  c         chat: hear a remark from someone next to you",
     "  t         talk: hold a conversation with someone next to you",
-    "  ,         pick up an item",
-    "  i         show inventory",
+    "  , / i     pick up an item / show inventory",
+    "  e         eat",
     "  M         map of the whole level",
+    "  A         attributes and resistances",
     "  w         wield a weapon",
     "  W / T     wear / take off armor",
     "  P / R     put on / take off an amulet",
@@ -587,10 +893,14 @@ void handle_input(int input)
     show_inventory();
   else if (input == 'M')
     show_level_map();
+  else if (input == 'A')
+    show_attributes();
   else if (input == 'P')
     put_on();
   else if (input == 'w')
     wield();
+  else if (input == 'e')
+    eat();
   else if (input == 'W')
     wear();
   else if (input == 'T')

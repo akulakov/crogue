@@ -6,22 +6,27 @@
 
 // Row of the message line, under the status line.
 #define MESSAGE_ROW (VIEW_H + 1)
+#define CONDITION_ROW (VIEW_H + 2)
 
-// The 2x2 quarter indicator at the right end of the status and message
-// lines, in a green frame so it doesn't look like part of the map. The
-// frame's top covers the bottom right corner of the map's last row; its
-// bottom is on the screen's last row, which is otherwise unused.
+// The 2x2 quarter indicator, as coloured blocks at the right end of the
+// message and condition lines, below the status line and clear of the
+// map.
 #define QUARTERS_W (MAP_W / VIEW_W)
 #define QUARTERS_H (MAP_H / VIEW_H)
-#define FRAME_LEFT (VIEW_W - QUARTERS_W - 2)
-#define FRAME_TOP (VIEW_H - 1)
-#define QUARTERS_COL (FRAME_LEFT + 1)
+#define QUARTERS_COL (VIEW_W - QUARTERS_W)
+#define QUARTERS_ROW MESSAGE_ROW
 
-// Longest message, leaving a gap before the frame.
-#define MESSAGE_W (FRAME_LEFT - 1)
+// Width of the message lines, leaving a gap before the indicator.
+#define MESSAGE_W (QUARTERS_COL - 1)
 
-// The current message, shown until the next key.
-static char message_text[MESSAGE_W + 1];
+// A message too long for one line goes on into the conditions line below
+// it, covering the conditions until the next key. Anything past this many
+// lines is cut off.
+#define MESSAGE_LINES 2
+
+// The current message, shown until the next key. Room for more than
+// fits on the lines, since it is wrapped at spaces when drawn.
+static char message_text[MESSAGE_LINES * MESSAGE_W + 1];
 
 void message(const char *fmt, ...)
 {
@@ -68,15 +73,34 @@ void curses_setup(void)
   if (has_colors())
   {
     start_color();
-    use_default_colors();   // lets -1 mean "terminal's own background"
+
+    // Always grey on black, whatever the terminal's own colours, so a
+    // light theme doesn't put the game on white. In the 256-colour
+    // palette, 16 is black and 250 light grey; those are fixed, while
+    // the first 16 colours belong to the terminal's theme, which may
+    // remap them. With only 8 colours, the basic ones have to do.
+    bool many = COLORS >= 256;
+    short fg = many ? 250 : COLOR_WHITE;
+    short bg = many ? 16 : COLOR_BLACK;
+
+    // Sets pair 0, used by everything drawn without a pair of its own,
+    // and so the colour erase() fills the screen with.
+    assume_default_colors(fg, bg);
 
     // 229 is pale yellow (#ffffaf) in the 256-colour palette.
-    init_pair(PAIR_LIT, 229, -1);
+    init_pair(PAIR_LIT, many ? 229 : COLOR_YELLOW, bg);
     lit_attr = COLOR_PAIR(PAIR_LIT);
     lit_pair = PAIR_LIT;
     init_pair(PAIR_PEN, COLOR_BLACK, COLOR_GREEN);
-    init_pair(PAIR_FRAME, COLOR_GREEN, -1);
-    init_pair(PAIR_POISON, COLOR_GREEN, -1);
+    // Blocks are spaces, so only the background shows. 244 and 237 are
+    // mid and dark grey in the 256-colour palette; with only 8 colours,
+    // white and blue stand in for them.
+    init_pair(PAIR_QUARTER_HERE, fg, COLOR_GREEN);
+    init_pair(PAIR_QUARTER_SEEN, fg, many ? 244 : COLOR_WHITE);
+    init_pair(PAIR_QUARTER_UNSEEN, fg, many ? 237 : COLOR_BLUE);
+    init_pair(PAIR_POISON, COLOR_GREEN, bg);
+    // 208 is orange.
+    init_pair(PAIR_EXPLOSION, many ? 208 : COLOR_RED, bg);
   }
 }
 
@@ -211,14 +235,51 @@ void draw_level(const Level *lv, int left, int top)
     bool on_screen = m->x >= left && m->x < left + VIEW_W &&
                      m->y >= top && m->y < top + VIEW_H;
 
-    if (m->alive && on_screen && lv->tiles[m->y][m->x].visible)
+    if (!m->alive || !on_screen)
+      continue;
+
+    const Tile *t = &lv->tiles[m->y][m->x];
+
+    // A hidden mimic is drawn like the item it pretends to be: remembered
+    // out of view too, so it doesn't vanish when the player looks away.
+    if (m->disguise != NONE && t->explored)
+    {
+      chtype glyph = item_types[m->disguise].glyph;
+
+      mvaddch(m->y - top, m->x - left,
+              t->visible ? glyph | lit_attr : glyph | A_DIM);
+    }
+    else if (m->disguise == NONE && t->visible)
       mvaddch(m->y - top, m->x - left, monster_types[m->type].glyph);
   }
 }
 
 void draw_message(void)
 {
-  mvaddstr(MESSAGE_ROW, 0, message_text);
+  const char *rest = message_text;
+
+  for (int line = 0; line < MESSAGE_LINES && *rest != '\0'; line++)
+  {
+    int len = (int)strlen(rest);
+
+    // Break at the last space that fits, or mid-word if there's none.
+    if (len > MESSAGE_W)
+    {
+      int cut = MESSAGE_W;
+
+      while (cut > 0 && rest[cut] != ' ')
+        cut--;
+
+      len = cut > 0 ? cut : MESSAGE_W;
+    }
+
+    // Blank the line first, in case it held conditions.
+    mvprintw(MESSAGE_ROW + line, 0, "%-*.*s", MESSAGE_W, len, rest);
+    rest += len;
+
+    while (*rest == ' ')
+      rest++;
+  }
 }
 
 // True if the player has seen any tile of the quarter whose top left
@@ -233,9 +294,11 @@ static bool quarter_explored(const Level *lv, int left, int top)
   return false;
 }
 
-// A small picture of the level's quarters at the right end of the status
-// and message lines: @ the player's quarter, + one explored before, and a
-// dim . one not seen yet.
+// A small picture of the level's quarters, one coloured block each:
+// green for the player's quarter, mid grey for one explored before, dark
+// grey for one not seen yet. Nothing on the map looks like a solid block,
+// so it can't be taken for a room. Without colours, reverse video and a
+// dim dot stand in.
 static void draw_quarters(void)
 {
   int player_left, player_top;
@@ -248,33 +311,22 @@ static void draw_quarters(void)
     {
       int left = qx * VIEW_W;
       int top = qy * VIEW_H;
+      bool here = left == player_left && top == player_top;
+      bool seen = quarter_explored(game.level, left, top);
       chtype c;
 
-      if (left == player_left && top == player_top)
-        c = '@' | A_BOLD;
-      else if (quarter_explored(game.level, left, top))
-        c = '+';
+      if (has_colors())
+        c = ' ' | COLOR_PAIR(here ? PAIR_QUARTER_HERE
+                             : seen ? PAIR_QUARTER_SEEN
+                             : PAIR_QUARTER_UNSEEN);
       else
-        c = '.' | A_DIM;
+        c = here ? ' ' | A_REVERSE | A_BOLD
+          : seen ? ' ' | A_REVERSE
+          : '.' | A_DIM;
 
-      mvaddch(VIEW_H + qy, QUARTERS_COL + qx, c);
+      mvaddch(QUARTERS_ROW + qy, QUARTERS_COL + qx, c);
     }
   }
-
-  // The frame around it.
-  int right = FRAME_LEFT + QUARTERS_W + 1;
-  int bottom = FRAME_TOP + QUARTERS_H + 1;
-
-  attron(COLOR_PAIR(PAIR_FRAME));
-  mvaddch(FRAME_TOP, FRAME_LEFT, ACS_ULCORNER);
-  mvhline(FRAME_TOP, FRAME_LEFT + 1, ACS_HLINE, QUARTERS_W);
-  mvaddch(FRAME_TOP, right, ACS_URCORNER);
-  mvvline(FRAME_TOP + 1, FRAME_LEFT, ACS_VLINE, QUARTERS_H);
-  mvvline(FRAME_TOP + 1, right, ACS_VLINE, QUARTERS_H);
-  mvaddch(bottom, FRAME_LEFT, ACS_LLCORNER);
-  mvhline(bottom, FRAME_LEFT + 1, ACS_HLINE, QUARTERS_W);
-  mvaddch(bottom, right, ACS_LRCORNER);
-  attroff(COLOR_PAIR(PAIR_FRAME));
 }
 
 // The status line just below the map.
@@ -292,14 +344,28 @@ static void draw_status(void)
 
   // AC is the worn armor's alone; a weapon's defense isn't counted in it.
   float ac = p->armor == NONE ? 0.0f
-                              : item_types[p->pack[p->armor].type].defense;
+                              : item_defense(&p->pack[p->armor]);
 
-  printw("  HP: %d/%d  AC: %g  Crowns: %d", p->hp, p->max_hp, ac, p->crowns);
+  printw("  HP: %d/%d  AC: %g  Crowns: %d", p->hp, player_max_hp(), ac,
+         p->crowns);
+
+  // Conditions go on the line under the message, which the status line
+  // has no room left for.
+  move(CONDITION_ROW, 0);
+
+  int stage = hunger_stage();
+
+  if (stage > 0)
+  {
+    attron(A_BOLD);
+    printw("%s  ", hunger_name(stage));
+    attroff(A_BOLD);
+  }
 
   if (game.player.poison > 0)
   {
     attron(COLOR_PAIR(PAIR_POISON) | A_BOLD);
-    addstr("  Poisoned");
+    addstr("Poisoned");
     attroff(COLOR_PAIR(PAIR_POISON) | A_BOLD);
   }
 }
@@ -314,11 +380,9 @@ static void draw(void)
   view_origin(game.player.x, game.player.y, &left, &top);
   draw_level(game.level, left, top);
   draw_status();
-  draw_quarters();
-  // After the indicator's frame, which covers a corner of the map's last
-  // row, so the player is never hidden under it.
   mvaddch(game.player.y - top, game.player.x - left, '@');
   draw_message();
+  draw_quarters();
 }
 
 void redraw(void)
@@ -517,11 +581,16 @@ void game_loop(void)
 
     if (game.player.hp <= 0)
     {
-      // Show how it happened, then end the game. There's no save to
-      // remove: loading one deletes it.
-      message("Press any key.");
+      // Show how it happened, then end the game once q is pressed, so a
+      // key already on its way, such as the next step of an attack,
+      // can't close the screen before the player has read it. There's
+      // no save to remove: loading one deletes it.
+      message("Press q to quit.");
       redraw();
-      getch();
+
+      while (getch() != 'q')
+        ;
+
       break;
     }
 
