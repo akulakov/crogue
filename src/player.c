@@ -95,6 +95,9 @@ void init_player(Player *p, int x, int y)
   p->crowns = 0;
   p->amulet = NONE;
   p->poison = 0;
+  p->stun = 0;
+  p->stuck = 0;
+  p->blind = 0;
   p->weapon = NONE;
   p->armor = NONE;
   p->nutrition = NUTRITION_START;
@@ -143,6 +146,17 @@ void player_tick(void)
 
   if (p->hp == 0)
     return;
+
+  if (p->stun > 0 && --p->stun == 0)
+    message("You feel steadier.");
+
+  if (p->blind > 0)
+  {
+    p->blind--;
+
+    if (p->blind == 0)
+      message("You can see again.");
+  }
 
   hunger_tick(p);
 
@@ -219,6 +233,19 @@ static bool key_direction(int key, int *dx, int *dy)
   return true;
 }
 
+// How long a run waits before a step onto another quarter of the level,
+// in milliseconds.
+#define RUN_FLIP_DELAY 750
+
+// Set while a run is going, so its steps stop short of webs the player
+// has seen.
+static bool running = false;
+
+// Tries it takes to break out of a web: WEB_HOLD_MIN to WEB_HOLD_MIN +
+// WEB_HOLD_ADDED - 1.
+#define WEB_HOLD_MIN 2
+#define WEB_HOLD_ADDED 3
+
 // If a hidden mimic is at (x, y), it shows itself and attacks, using the
 // player's turn, and this returns true.
 static bool ambushed_at(int x, int y)
@@ -246,11 +273,34 @@ static bool player_step(int dx, int dy)
   if (ambushed_at(x, y))
     return false;
 
+  if (running && x >= 0 && x < MAP_W && y >= 0 && y < MAP_H &&
+      game.level->tiles[y][x].web && game.level->tiles[y][x].explored)
+    return false;
+
   if (!level_can_enter(game.level, x, y))
     return false;
 
+  // A run about to flip the view to another quarter waits first, so the
+  // player sees where it got to on this one.
+  if (running)
+  {
+    int left, top, new_left, new_top;
+
+    view_origin(game.player.x, game.player.y, &left, &top);
+    view_origin(x, y, &new_left, &new_top);
+
+    if (new_left != left || new_top != top)
+      napms(RUN_FLIP_DELAY);
+  }
+
   game.player.x = x;
   game.player.y = y;
+
+  if (game.level->tiles[y][x].web)
+  {
+    game.player.stuck = WEB_HOLD_MIN + rand() % WEB_HOLD_ADDED;
+    message("You are caught in a web!");
+  }
   // Coins are picked up just by walking over them.
   int crowns = level_take_coins(game.level, x, y);
 
@@ -294,11 +344,41 @@ static void bump_monster(int16_t id, int dx, int dy)
   end_turn();
 }
 
+// A try to move while stuck in a web: it uses the turn, and the last try
+// tears the web apart and frees the player.
+static void struggle(void)
+{
+  Player *p = &game.player;
+
+  if (--p->stuck > 0)
+    message("You struggle against the web.");
+  else
+  {
+    game.level->tiles[p->y][p->x].web = false;
+    message("You tear through the web.");
+  }
+
+  end_turn();
+}
+
 // A direction key: step that way, attack the hostile monster that's
 // there, or try to swap places with the peaceful one. Runs use
 // player_step instead, so they stop at monsters.
 static void walk(int dx, int dy)
 {
+  static const int stagger_dx[8] = { -1,  0,  1, -1, 1, -1, 0, 1 };
+  static const int stagger_dy[8] = { -1, -1, -1,  0, 0,  1, 1, 1 };
+  bool stunned = game.player.stun > 0;
+
+  // Stunned, the player staggers a random way instead.
+  if (stunned)
+  {
+    int dir = rand() % 8;
+
+    dx = stagger_dx[dir];
+    dy = stagger_dy[dir];
+  }
+
   int x = game.player.x + dx;
   int y = game.player.y + dy;
 
@@ -308,8 +388,27 @@ static void walk(int dx, int dy)
   int16_t id = x >= 0 && x < MAP_W && y >= 0 && y < MAP_H ?
                game.level->tiles[y][x].monster : NONE;
 
+  // Stuck in a web, the player can still fight a hostile monster next to
+  // them, but any other move is a struggle to get free.
+  if (game.player.stuck > 0 &&
+      (id == NONE || monster_types[game.level->monsters[id].type].peaceful))
+  {
+    struggle();
+    return;
+  }
+
   if (id == NONE)
-    player_step(dx, dy);
+  {
+    // Staggering into a wall still uses the turn.
+    if (!player_step(dx, dy) && stunned)
+    {
+      message("You stagger into the wall.");
+      end_turn();
+    }
+  }
+  else if (monster_types[game.level->monsters[id].type].peaceful &&
+           monster_unseen(game.level, id))
+    message("There is something invisible in your way.");
   else if (monster_types[game.level->monsters[id].type].peaceful)
     bump_monster(id, dx, dy);
   else
@@ -628,7 +727,8 @@ static bool on_door(void)
 // has died (of poison, say) on the way.
 static bool run_interrupted(void)
 {
-  return game.player.hp <= 0 || hostile_next_to_player();
+  return game.player.hp <= 0 || game.player.stuck > 0 ||
+         hostile_next_to_player();
 }
 
 // Show a run's latest step, then wait a moment before the next.
@@ -690,7 +790,7 @@ static void follow_corridor(bool passed[MAP_H][MAP_W], int steps)
 // that leaves the player in a corridor, keep following the corridor to
 // its end. A diagonal run follows the corridor as soon as it steps onto
 // a door or corridor, as if it had come in straight.
-static void run(int dx, int dy)
+static void run_steps(int dx, int dy)
 {
   // Tiles behind the player count as passed, so a corridor walk never
   // turns back, even when the first straight step was blocked.
@@ -742,6 +842,13 @@ static void run(int dx, int dy)
     follow_corridor(passed, steps);
 }
 
+static void run(int dx, int dy)
+{
+  running = true;
+  run_steps(dx, dy);
+  running = false;
+}
+
 // The name of the item in a pack slot such as Player.weapon, or "none".
 static void slot_name(int16_t slot, char *buf, size_t size)
 {
@@ -787,10 +894,39 @@ static void show_attributes(void)
     mvprintw(row++, 2, "%-18s %s (%d%% of max HP and damage)", "Hunger",
              hunger_name(stage), hunger_percent());
 
+  // Turns left in brackets, kept short so all four fit on one line.
+  mvprintw(row, 2, "%-18s", "Conditions (turns)");
+
+  const char *sep = " ";
+
   if (p->poison > 0)
-    mvprintw(row++, 2, "%-18s %d more turns", "Poisoned", p->poison);
-  else
-    mvprintw(row++, 2, "%-18s %s", "Poisoned", "no");
+  {
+    printw("%spoisoned (%d)", sep, p->poison);
+    sep = ", ";
+  }
+
+  if (p->stun > 0)
+  {
+    printw("%sstunned (%d)", sep, p->stun);
+    sep = ", ";
+  }
+
+  if (p->stuck > 0)
+  {
+    printw("%sstuck in a web", sep);
+    sep = ", ";
+  }
+
+  if (p->blind > 0)
+  {
+    printw("%sblind (%d)", sep, p->blind);
+    sep = ", ";
+  }
+
+  if (sep[0] == ' ')
+    printw(" none");
+
+  row++;
 
   mvprintw(row++, 2, "%-18s %d", "Depth", game.depth);
   mvprintw(row++, 2, "%-18s %d", "Crowns", p->crowns);
@@ -874,8 +1010,14 @@ void handle_input(int input)
   if (input == 'g')
   {
     // Run: g, then a direction key. Any other key cancels.
+    // Stunned or stuck in a web, there's no running: just one step.
     if (key_direction(getch(), &dx, &dy))
-      run(dx, dy);
+    {
+      if (game.player.stun > 0 || game.player.stuck > 0)
+        walk(dx, dy);
+      else
+        run(dx, dy);
+    }
   }
   else if (input == '>')
   {

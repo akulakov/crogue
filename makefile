@@ -10,5 +10,8 @@ a:
 run:
 	./rogue
 
+debug: a
+	./rogue -d
+
 clean:
 	rm rogue

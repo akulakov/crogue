@@ -7,6 +7,7 @@
 #include <a.h>
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 // Percent chance that an attack hits.
@@ -45,6 +46,16 @@
 // How long an explosion's flash stays on screen, in milliseconds.
 #define EXPLOSION_DELAY 150
 
+// Turns of stun one stun spell adds (STUN_MIN to STUN_MIN +
+// STUN_MAX_ADDED - 1), and the most there can be. One goes at the end of
+// the turn it's cast, so a single spell staggers the next 2 to 4 moves.
+#define STUN_MIN 3
+#define STUN_MAX_ADDED 3
+#define STUN_CAP 8
+
+// A burst blinds for this many d20 turns.
+#define BURST_BLIND_DICE 10
+
 // Turns of poison one poisoned hit adds, and the most there can be.
 #define POISON_MIN 4
 #define POISON_MAX_ADDED 8
@@ -55,6 +66,23 @@
 static const char *the(const MonsterType *type)
 {
   return isupper((unsigned char)type->name[0]) ? "" : "the ";
+}
+
+// A monster's name for a message: "the goblin", "Helios", or "something
+// invisible" for an invisible one the player hasn't noticed this turn. `start` capitalises
+// it for the start of a sentence. Only one call per message, since the
+// result is in a buffer that the next call reuses.
+static const char *name_of(int16_t id, bool start)
+{
+  static char buf[64];
+  const MonsterType *type = &monster_types[game.level->monsters[id].type];
+
+  if (monster_unseen(game.level, id))
+    return start ? "Something invisible" : "something invisible";
+
+  snprintf(buf, sizeof buf, "%s%s", start ? monster_the(type) : the(type),
+           type->name);
+  return buf;
 }
 
 // A random number from 0 up to, but not including, 1.
@@ -265,14 +293,15 @@ static void kill_monster(int16_t id)
   }
 }
 
-// Flash the 3x3 square around (x, y), where it's on screen and in view.
-static void show_explosion(int x, int y)
+// Flash the 3x3 square around (x, y) in colour pair `pair`, where it's on
+// screen and in view.
+static void show_explosion(int x, int y, int pair)
 {
   int left, top;
 
   redraw();
   view_origin(game.player.x, game.player.y, &left, &top);
-  attron(COLOR_PAIR(PAIR_EXPLOSION) | A_BOLD);
+  attron(COLOR_PAIR(pair) | A_BOLD);
 
   for (int ty = y - 1; ty <= y + 1; ty++)
     for (int tx = x - 1; tx <= x + 1; tx++)
@@ -280,7 +309,7 @@ static void show_explosion(int x, int y)
           game.level->tiles[ty][tx].visible)
         mvaddch(ty - top, tx - left, '*');
 
-  attroff(COLOR_PAIR(PAIR_EXPLOSION) | A_BOLD);
+  attroff(COLOR_PAIR(pair) | A_BOLD);
   refresh();
   napms(EXPLOSION_DELAY);
 }
@@ -291,7 +320,7 @@ static void show_explosion(int x, int y)
 // go off in turn.
 static void explode(int x, int y)
 {
-  show_explosion(x, y);
+  show_explosion(x, y, PAIR_EXPLOSION);
 
   for (int ty = y - 1; ty <= y + 1; ty++)
   {
@@ -337,7 +366,7 @@ void player_attack(int16_t id)
   const MonsterType *type = &monster_types[m->type];
 
   if (!player_attack_hits())
-    message("You miss %s%s.", the(type), type->name);
+    message("You miss %s.", name_of(id, false));
   else
   {
     const Item *weapon = equipped(game.player.weapon);
@@ -350,10 +379,12 @@ void player_attack(int16_t id)
     m->hp -= damage > 0 ? damage : 1;
 
     if (m->hp > 0)
-      message("You hit %s%s.", the(type), type->name);
+      message("You hit %s.", name_of(id, false));
     else
     {
-      message("You kill %s%s!", the(type), type->name);
+      // Its body shows what it was, so name it even if unseen.
+      m->noticed = true;
+      message("You kill %s!", name_of(id, false));
       kill_monster(id);
     }
   }
@@ -446,19 +477,200 @@ static void apply_attack_effect(const MonsterType *type)
   }
 }
 
-// One attack by a monster on the player, who may die of it.
+// Summoned monsters are worth at most this much experience per dungeon
+// level plus experience level, so they get stronger deeper down and as
+// the player does.
+#define SUMMON_XP_PER_LEVEL 3
+#define SUMMON_MAX 8
+
+// Bring 1 to SUMMON_MAX monsters onto free floor around the player, of
+// kinds that suit the depth and the player's level, never the caster's
+// own kind and never mimics. Returns how many came.
+static int summon_monsters(uint8_t caster_kind)
+{
+  Player *p = &game.player;
+  int max_xp = SUMMON_XP_PER_LEVEL * (game.depth + p->level);
+  int wanted = damage_roll(SUMMON_MAX);
+  int came = 0;
+
+  for (int i = 0; i < wanted; i++)
+  {
+    uint8_t kind = monster_pick(game.depth, max_xp, caster_kind, false);
+
+    if (kind != M_COUNT &&
+        monster_spawn_near(game.level, kind, p->x, p->y, p->x, p->y) != NONE)
+      came++;
+  }
+
+  return came;
+}
+
+// A spell cast at the player instead of an attack.
+static void cast_spell(const MonsterType *type, uint8_t spell)
+{
+  Player *p = &game.player;
+
+  switch (spell)
+  {
+    case SP_STUN:
+      message("%s%s casts a spell! You stagger...", monster_the(type),
+              type->name);
+      p->stun += STUN_MIN + rand() % STUN_MAX_ADDED;
+
+      if (p->stun > STUN_CAP)
+        p->stun = STUN_CAP;
+      break;
+    case SP_SUMMON:
+    {
+      int came = summon_monsters((uint8_t)(type - monster_types));
+
+      if (came == 0)
+        message("%s%s casts a spell, but nothing happens.",
+                monster_the(type), type->name);
+      else
+        message("%s%s summons help!", monster_the(type), type->name);
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// Maybe pick one of the monster's spells to cast instead of attacking:
+// one roll, with each spell's chance in turn. Returns SP_NONE for an
+// ordinary attack.
+static uint8_t choose_spell(const MonsterType *type)
+{
+  int roll = rand() % 100;
+
+  for (int i = 0; i < MAX_SPELLS; i++)
+  {
+    const KnownSpell *s = &type->spells[i];
+
+    if (s->spell == SP_NONE)
+      continue;
+
+    if (roll < s->chance)
+      return s->spell;
+
+    roll -= s->chance;
+  }
+
+  return SP_NONE;
+}
+
+// Percent chance that the player notices an invisible monster on a turn
+// it attacks, and that, once noticed, it moves away instead of attacking.
+#define ATTACK_NOTICE_CHANCE 30
+#define SLIP_AWAY_CHANCE 75
+
+// A noticed invisible monster moves to a random free tile next to the
+// player, other than its own, and is lost from sight again. Returns false,
+// leaving it where it is, if there's no such tile.
+static bool slip_away(int16_t id)
+{
+  Monster *m = &game.level->monsters[id];
+  int free_x[8], free_y[8];
+  int n = 0;
+
+  for (int dy = -1; dy <= 1; dy++)
+    for (int dx = -1; dx <= 1; dx++)
+    {
+      int x = game.player.x + dx;
+      int y = game.player.y + dy;
+
+      if ((dx != 0 || dy != 0) && (x != m->x || y != m->y) &&
+          level_can_enter(game.level, x, y))
+      {
+        free_x[n] = x;
+        free_y[n] = y;
+        n++;
+      }
+    }
+
+  if (n == 0)
+    return false;
+
+  message("You glimpse %s, but it slips away!", name_of(id, false));
+
+  int pick = rand() % n;
+
+  monster_move(game.level, id, free_x[pick], free_y[pick]);
+  m->noticed = false;
+  return true;
+}
+
+// A bursting monster's attack: it flashes, hurts and blinds the player,
+// and is gone. The player gets no experience for it.
+static void burst(int16_t id)
+{
+  Monster *m = &game.level->monsters[id];
+  const MonsterType *type = &monster_types[m->type];
+  Player *p = &game.player;
+
+  message("%s%s explodes!", monster_the(type), type->name);
+  show_explosion(m->x, m->y, PAIR_LIGHT);
+  monster_kill(game.level, id);
+
+  p->hp -= damage_roll(type->damage);
+
+  if (p->hp <= 0)
+  {
+    p->hp = 0;
+    message("You die...");
+    return;
+  }
+
+  for (int i = 0; i < BURST_BLIND_DICE; i++)
+    p->blind += damage_roll(20);
+
+  message("You are blinded by the flash!");
+}
+
+// One attack by a monster on the player, who may die of it. A monster
+// with spells sometimes casts one instead.
 static void monster_attack(int16_t id)
 {
   const MonsterType *type = &monster_types[game.level->monsters[id].type];
 
+  if (type->bursts)
+  {
+    burst(id);
+    return;
+  }
+
+  uint8_t spell = choose_spell(type);
+
+  if (spell != SP_NONE)
+  {
+    cast_spell(type, spell);
+    return;
+  }
+
+  // An invisible monster is more likely to be noticed while attacking,
+  // and once noticed it often slips off to another tile next to the
+  // player instead of attacking this time.
+  if (type->invisible)
+  {
+    game.level->monsters[id].attacked = true;
+    game.level->monsters[id].noticed = rand() % 100 < ATTACK_NOTICE_CHANCE;
+
+    if (game.level->monsters[id].noticed && rand() % 100 < SLIP_AWAY_CHANCE &&
+        slip_away(id))
+      return;
+  }
+
+  // An unseen attacker says "you", so it's clear who was attacked.
+  bool unseen = monster_unseen(game.level, id);
+
   if (!monster_attack_hits())
   {
-    message("%s%s misses.", monster_the(type), type->name);
+    message(unseen ? "%s misses you." : "%s misses.", name_of(id, true));
     return;
   }
 
   game.player.hp -= damage_roll(type->damage);
-  message("%s%s hits!", monster_the(type), type->name);
+  message(unseen ? "%s hits you!" : "%s hits!", name_of(id, true));
 
   if (game.player.hp <= 0)
   {

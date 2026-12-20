@@ -8,6 +8,10 @@
 #define MESSAGE_ROW (VIEW_H + 1)
 #define CONDITION_ROW (VIEW_H + 2)
 
+// A spider's web, drawn over any items under it so the player sees it.
+#define WEB_GLYPH '^'
+
+
 // The 2x2 quarter indicator, as coloured blocks at the right end of the
 // message and condition lines, below the status line and clear of the
 // map.
@@ -101,6 +105,8 @@ void curses_setup(void)
     init_pair(PAIR_POISON, COLOR_GREEN, bg);
     // 208 is orange.
     init_pair(PAIR_EXPLOSION, many ? 208 : COLOR_RED, bg);
+    // 226 is bright yellow.
+    init_pair(PAIR_LIGHT, many ? 226 : COLOR_YELLOW, bg);
   }
 }
 
@@ -215,6 +221,8 @@ void draw_level(const Level *lv, int left, int top)
 
       if (!t->explored)
         glyph = ' ';
+      else if (t->web)
+        glyph = WEB_GLYPH;
       else if (t->first_item != NONE)
         glyph = item_types[lv->items[t->first_item].type].glyph;
       else if (t->terrain != T_WALL)
@@ -249,8 +257,17 @@ void draw_level(const Level *lv, int left, int top)
       mvaddch(m->y - top, m->x - left,
               t->visible ? glyph | lit_attr : glyph | A_DIM);
     }
-    else if (m->disguise == NONE && t->visible)
-      mvaddch(m->y - top, m->x - left, monster_types[m->type].glyph);
+    else if (m->disguise == NONE && t->visible && !monster_unseen(lv, i))
+    {
+      const MonsterType *type = &monster_types[m->type];
+      // An invisible monster only glimpsed this turn is drawn dim, to show
+      // it's a fleeting sight.
+      chtype attr = type->light_radius > 0 ? COLOR_PAIR(PAIR_LIGHT) | A_BOLD
+                  : type->invisible        ? A_DIM
+                  : A_NORMAL;
+
+      mvaddch(m->y - top, m->x - left, type->glyph | attr);
+    }
   }
 }
 
@@ -365,8 +382,29 @@ static void draw_status(void)
   if (game.player.poison > 0)
   {
     attron(COLOR_PAIR(PAIR_POISON) | A_BOLD);
-    addstr("Poisoned");
+    addstr("Poisoned  ");
     attroff(COLOR_PAIR(PAIR_POISON) | A_BOLD);
+  }
+
+  if (game.player.stun > 0)
+  {
+    attron(A_BOLD);
+    addstr("Stunned  ");
+    attroff(A_BOLD);
+  }
+
+  if (game.player.stuck > 0)
+  {
+    attron(A_BOLD);
+    addstr("Stuck  ");
+    attroff(A_BOLD);
+  }
+
+  if (game.player.blind > 0)
+  {
+    attron(A_BOLD);
+    addstr("Blind");
+    attroff(A_BOLD);
   }
 }
 
@@ -502,6 +540,87 @@ void show_level_map(void)
   getch();
 }
 
+// True if a living, visible light is on the current level.
+static bool level_has_light(void)
+{
+  for (int i = 0; i < MAX_MONSTERS; i++)
+  {
+    const Monster *m = &game.level->monsters[i];
+
+    if (m->alive && m->disguise == NONE &&
+        monster_types[m->type].light_radius > 0)
+      return true;
+  }
+
+  return false;
+}
+
+void update_view(void)
+{
+  Level *lv = game.level;
+  int px = game.player.x;
+  int py = game.player.y;
+
+  if (game.player.blind > 0)
+  {
+    level_update_fov(lv, px, py, 0);
+    return;
+  }
+
+  if (!level_has_light())
+  {
+    level_update_fov(lv, px, py, FOV_RADIUS);
+    return;
+  }
+
+  // Lights can be seen from any distance, so first find every tile in
+  // line of sight, however far, then the ordinary view on top of it.
+  static bool in_sight[MAP_H][MAP_W];
+
+  level_update_fov(lv, px, py, MAP_W);
+
+  for (int y = 0; y < MAP_H; y++)
+    for (int x = 0; x < MAP_W; x++)
+      in_sight[y][x] = lv->tiles[y][x].visible;
+
+  level_update_fov(lv, px, py, FOV_RADIUS);
+
+  // Every light in sight shows the tiles around it that are in sight too.
+  for (int i = 0; i < MAX_MONSTERS; i++)
+  {
+    const Monster *m = &lv->monsters[i];
+    int r = monster_types[m->type].light_radius;
+
+    if (!m->alive || m->disguise != NONE || r == 0 || !in_sight[m->y][m->x])
+      continue;
+
+    for (int y = m->y - r; y <= m->y + r; y++)
+      for (int x = m->x - r; x <= m->x + r; x++)
+        if (x >= 0 && x < MAP_W && y >= 0 && y < MAP_H && in_sight[y][x])
+        {
+          lv->tiles[y][x].visible = true;
+          lv->tiles[y][x].explored = true;
+        }
+  }
+}
+
+// "You glimpse a stalker!" for each invisible monster newly noticed this
+// turn and in view, unless it attacked: its attack message names it
+// already. Called after the view update.
+static void report_glimpses(void)
+{
+  for (int i = 0; i < MAX_MONSTERS; i++)
+  {
+    const Monster *m = &game.level->monsters[i];
+    const MonsterType *type = &monster_types[m->type];
+
+    if (m->alive && type->invisible && m->noticed && !m->was_noticed &&
+        !m->attacked && game.level->tiles[m->y][m->x].visible)
+      message("You glimpse %s %s!",
+              strchr("aeiou", type->name[0]) ? "an" : "a", type->name);
+  }
+}
+
 void end_turn(void)
 {
   game.turn++;
@@ -509,6 +628,8 @@ void end_turn(void)
   // has 1 energy left: next to the player they attack, otherwise they
   // move. Fast ones take part in more rounds.
   monsters_gain_energy(game.level);
+  // Attacks may roll again, with a better chance.
+  monsters_roll_notice(game.level);
 
   while (monsters_ready(game.level))
   {
@@ -518,8 +639,10 @@ void end_turn(void)
   }
 
   player_tick();
-  level_update_fov(game.level, game.player.x, game.player.y, FOV_RADIUS);
-  // After the view update, so only monsters the player can see remark.
+  update_view();
+  // After the view update, so only monsters the player can see are
+  // glimpsed or remark.
+  report_glimpses();
   monsters_remark();
 }
 
@@ -531,7 +654,7 @@ void go_to_level(int depth)
   if (!game.built[depth - 1])
   {
     level_init(lv, depth);
-    level_populate(lv);
+    level_populate(lv, depth);
     game.built[depth - 1] = true;
   }
 
@@ -550,7 +673,7 @@ void go_to_level(int depth)
     game.player.y = lv->down_y;
   }
 
-  level_update_fov(lv, game.player.x, game.player.y, FOV_RADIUS);
+  update_view();
 }
 
 void game_loop(void)

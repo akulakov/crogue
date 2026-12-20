@@ -1,5 +1,6 @@
 #include <game.h>
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,36 +54,85 @@ const MonsterType monster_types[M_COUNT] = {
     .name = "mimic", .glyph = 'm', .max_hp = 15, .damage = 6, .speed = 0.5f,
     .xp = 12, .frequency = 1, .mimics = true, .tinnable = false
   },
+  [M_ORC_SHAMAN] = {
+    .name = "orc shaman", .glyph = 'o', .max_hp = 6, .damage = 2,
+    .speed = 1.0f, .xp = 8, .frequency = 2,
+    .spells = { { SP_STUN, 10 } }, .tinnable = false
+  },
+  [M_CAVE_SPIDER] = {
+    .name = "cave spider", .glyph = 's', .max_hp = 2, .damage = 1,
+    .speed = 1.0f, .xp = 2, .frequency = 3, .group_chance = 75,
+    .group_min = 2, .group_max = 4, .resists = RESIST_POISON,
+    .spins_webs = true, .tinnable = true
+  },
+  [M_YELLOW_LIGHT] = {
+    .name = "yellow light", .glyph = 'y', .max_hp = 3, .damage = 4,
+    .speed = 1.25f, .xp = 4, .frequency = 1, .light_radius = 2,
+    .bursts = true, .tinnable = false
+  },
+  [M_STALKER] = {
+    .name = "stalker", .glyph = 'E', .max_hp = 20, .damage = 4,
+    .speed = 1.0f, .xp = 20, .frequency = 1, .invisible = true,
+    .tinnable = false
+  },
+  [M_TITAN] = {
+    .name = "titan", .glyph = 'H', .max_hp = 50, .damage = 8,
+    .speed = 1.0f, .xp = 60, .frequency = 1, .min_depth = 6,
+    .spells = { { SP_STUN, 10 }, { SP_SUMMON, 10 } }, .tinnable = false
+  },
 };
 
 // Monsters placed on each new level, which is four screens big.
 #define MONSTERS_MIN 3
 #define MONSTERS_MAX 8
 
-// A random monster kind, each picked in proportion to its frequency.
-static uint8_t random_monster_kind(void)
+// How often kind i comes up in monster_pick: its frequency, or 0 if it
+// doesn't fit.
+static int pick_weight(int i, int depth, int max_xp, uint8_t not_kind,
+                       bool allow_mimics)
+{
+  const MonsterType *t = &monster_types[i];
+
+  if (i == not_kind || t->min_depth > depth || t->xp > max_xp ||
+      (t->mimics && !allow_mimics))
+    return 0;
+
+  return t->frequency;
+}
+
+uint8_t monster_pick(int depth, int max_xp, uint8_t not_kind,
+                     bool allow_mimics)
 {
   int total = 0;
 
   for (int i = 0; i < M_COUNT; i++)
-    total += monster_types[i].frequency;
+    total += pick_weight(i, depth, max_xp, not_kind, allow_mimics);
+
+  if (total == 0)
+    return M_COUNT;
 
   int roll = rand() % total;
 
   for (int i = 0; i < M_COUNT; i++)
   {
-    roll -= monster_types[i].frequency;
+    roll -= pick_weight(i, depth, max_xp, not_kind, allow_mimics);
 
     if (roll < 0)
       return i;
   }
 
-  return M_GIANT_ANT;   // not reached
+  return M_COUNT;   // not reached
+}
+
+// A random monster kind for a new level at `depth`.
+static uint8_t random_monster_kind(int depth)
+{
+  return monster_pick(depth, INT_MAX, M_COUNT, true);
 }
 
 static uint8_t random_tinnable_monster(void) {
   for (int n=0; n<10; n++) {
-      uint8_t i = random_monster_kind();
+      uint8_t i = random_monster_kind(MAX_DEPTH);
       if (monster_types[i].tinnable)
           return i;
   }
@@ -777,9 +827,9 @@ int16_t monster_spawn_near(Level *lv, uint8_t type, int x, int y,
 
 // One pick of a new level's monsters: a monster of a random kind in a
 // random room, sometimes with others of its kind around it.
-static void spawn_monster_or_group(Level *lv)
+static void spawn_monster_or_group(Level *lv, int depth)
 {
-  uint8_t kind = random_monster_kind();
+  uint8_t kind = random_monster_kind(depth);
   const MonsterType *type = &monster_types[kind];
   int16_t first = monster_spawn_in_room(lv, kind);
 
@@ -824,14 +874,14 @@ int16_t tin_spawn(Level *lv, int x, int y)
   return id;
 }
 
-void level_populate(Level *lv)
+void level_populate(Level *lv, int depth)
 {
   int x, y;
   // A group counts as one, so levels with groups have more monsters.
   int monsters = rand_range(MONSTERS_MIN, MONSTERS_MAX);
 
   for (int i = 0; i < monsters; i++)
-    spawn_monster_or_group(lv);
+    spawn_monster_or_group(lv, depth);
 
   // random_room_tile only picks plain floor, so coins never land on the
   // stairs; avoiding up_x/up_y also keeps them off level 1's start spot.
@@ -1015,6 +1065,31 @@ void monsters_gain_energy(Level *lv)
       lv->monsters[i].energy += monster_types[lv->monsters[i].type].speed;
 }
 
+// Percent chance each turn that the player notices an invisible monster.
+#define NOTICE_CHANCE 10
+
+bool monster_unseen(const Level *lv, int16_t id)
+{
+  const Monster *m = &lv->monsters[id];
+
+  return monster_types[m->type].invisible && !m->noticed;
+}
+
+void monsters_roll_notice(Level *lv)
+{
+  for (int i = 0; i < MAX_MONSTERS; i++)
+  {
+    Monster *m = &lv->monsters[i];
+
+    if (m->alive && monster_types[m->type].invisible)
+    {
+      m->was_noticed = m->noticed;
+      m->attacked = false;
+      m->noticed = rand() % 100 < NOTICE_CHANCE;
+    }
+  }
+}
+
 bool monster_can_act(const Level *lv, int16_t id)
 {
   return lv->monsters[id].alive && lv->monsters[id].energy >= 1.0f;
@@ -1036,6 +1111,23 @@ void monsters_spend_energy(Level *lv)
       lv->monsters[i].energy -= 1.0f;
 }
 
+// A web spinner leaves a web on the tile it moved off one move in this
+// many.
+#define WEB_CHANCE 6
+
+// After a monster of kind `type` moves off (x, y): if it spins webs, maybe
+// leave one there. Only on room floor and in corridors, never on doors or
+// stairs, so a web never blocks the way between levels.
+static void maybe_spin_web(Level *lv, uint8_t type, int x, int y)
+{
+  Tile *t = &lv->tiles[y][x];
+
+  if (monster_types[type].spins_webs && !t->web &&
+      (t->terrain == T_FLOOR || t->terrain == T_CORRIDOR) &&
+      rand() % WEB_CHANCE == 0)
+    t->web = true;
+}
+
 void monsters_wander(Level *lv, int px, int py)
 {
   static const int dx[8] = { -1,  0,  1, -1, 1, -1, 0, 1 };
@@ -1054,6 +1146,12 @@ void monsters_wander(Level *lv, int px, int py)
     int y = m->y + dy[dir];
 
     if ((x != px || y != py) && level_can_enter(lv, x, y))
+    {
+      int from_x = m->x;
+      int from_y = m->y;
+
       monster_move(lv, i, x, y);
+      maybe_spin_web(lv, m->type, from_x, from_y);
+    }
   }
 }

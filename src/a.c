@@ -7,8 +7,13 @@
 
 Game game;
 
-// Killer bees added to level 1 on a debug start.
-#define DEBUG_BEES 5
+// Killer bees, orc shamans, yellow lights, stalkers and titans added to
+// level 1 on a debug start.
+#define DEBUG_BEES 1
+#define DEBUG_SHAMANS 1
+#define DEBUG_LIGHTS 1
+#define DEBUG_STALKERS 15
+#define DEBUG_TITANS 5
 
 static void new_game(bool debug_start);
 
@@ -96,13 +101,29 @@ static void new_game(bool debug_start)
   go_to_level(1);
   monster_spawn_in_room(game.level, M_HELIOS);
 
-  // Debug start: 5 extra killer bees on level 1, in random rooms, for
-  // trying out poison.
+  // Debug start: extra killer bees, orc shamans, yellow lights, stalkers
+  // and titans on level 1, in random rooms, for trying out poison, stun,
+  // blindness, invisibility and summoning.
   if (debug_start)
+  {
     for (int i = 0; i < DEBUG_BEES; i++)
       monster_spawn_in_room(game.level, M_KILLER_BEE);
 
+    for (int i = 0; i < DEBUG_SHAMANS; i++)
+      monster_spawn_in_room(game.level, M_ORC_SHAMAN);
+
+    for (int i = 0; i < DEBUG_LIGHTS; i++)
+      monster_spawn_in_room(game.level, M_YELLOW_LIGHT);
+
+    for (int i = 0; i < DEBUG_STALKERS; i++)
+      monster_spawn_in_room(game.level, M_STALKER);
+
+    // Placed by hand, so min_depth doesn't stop them.
+    for (int i = 0; i < DEBUG_TITANS; i++)
+      monster_spawn_in_room(game.level, M_TITAN);
+  }
+
   // Helios may already be in view; the first draw should show him.
-  level_update_fov(game.level, game.player.x, game.player.y, FOV_RADIUS);
+  update_view();
   message("Press ? for help.");
 }

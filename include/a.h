@@ -37,7 +37,8 @@ enum
   PAIR_QUARTER_SEEN,   // quarters explored before,
   PAIR_QUARTER_UNSEEN, // and quarters not seen yet
   PAIR_POISON,         // "Poisoned" on the status line
-  PAIR_EXPLOSION       // the flash of an explosion
+  PAIR_EXPLOSION,      // the flash of an explosion
+  PAIR_LIGHT           // a yellow light, and the flash of its burst
 };
 
 void curses_setup(void);
@@ -60,6 +61,10 @@ bool message_shown(void);
 // part of the level shown while the player (or the editor's cursor) is
 // there.
 void view_origin(int x, int y, int *left, int *top);
+// Work out what the player sees: everything in line of sight within
+// FOV_RADIUS, plus tiles lit by lights they can see, or only their own
+// tile while blind.
+void update_view(void);
 // Draw the VIEW_W by VIEW_H part of lv's map whose top left tile is
 // (left, top), with its monsters, as the player has seen it. Used by the
 // game and the map editor.

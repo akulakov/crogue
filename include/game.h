@@ -34,6 +34,7 @@ typedef struct
   bool    visible;     // in view this turn
   int16_t monster;     // index into monsters[], or NONE
   int16_t first_item;  // head of this tile's item pile, or NONE
+  bool    web;         // a spider's web: catches the player; see Player.stuck
 } Tile;
 
 typedef enum
@@ -49,6 +50,11 @@ typedef enum
   M_GAS_SPORE,         // slow and harmless, but explodes when killed
   M_BLUE_JELLY,        // never moves; hitting it chills you, and it divides
   M_MIMIC,             // looks like an item until the player steps into it
+  M_ORC_SHAMAN,        // weak melee, but sometimes casts stun instead
+  M_CAVE_SPIDER,       // weak, in groups, and spins webs where it goes
+  M_YELLOW_LIGHT,      // glows; bursts next to the player, blinding them
+  M_STALKER,           // invisible, but now and then noticed
+  M_TITAN,             // strong and deep down; stuns and summons monsters
   M_COUNT              // number of monster types; keep last
 } MonsterKind;
 
@@ -82,6 +88,26 @@ typedef enum
   AE_ACID,             // corrodes the wielded weapon or the worn armor
   AE_COLD              // extra cold damage, 1 to COLD_DAMAGE
 } AttackEffect;
+
+// A spell a monster can cast at the player next to it, instead of an
+// ordinary attack; for MonsterType.spells.
+typedef enum
+{
+  SP_NONE,
+  SP_STUN,             // stuns the player for a while; see Player.stun
+  SP_SUMMON            // brings 1 to 8 monsters around the player
+} Spell;
+
+// Most spells one kind of monster knows.
+#define MAX_SPELLS 2
+
+// A spell a monster knows, and the percent chance that it's cast instead
+// of an attack.
+typedef struct
+{
+  uint8_t spell;       // a Spell; SP_NONE for an unused slot
+  int     chance;
+} KnownSpell;
 
 // Resistances, as bits for MonsterType.resists and Player.resists.
 enum
@@ -136,6 +162,24 @@ typedef struct
   // Turns up disguised as a random item, and keeps still until the
   // player tries to step onto it; see Monster.disguise.
   bool        mimics;
+  // Spells it knows. Each attack rolls once for all of them, so their
+  // chances add up: two spells at 10 each mean an 80% chance of an
+  // ordinary attack. Spells always work.
+  KnownSpell  spells[MAX_SPELLS];
+  // The shallowest dungeon level it turns up on by itself; 0 for any.
+  int         min_depth;
+  // Sometimes leaves a web on the tile it moves off; see Tile.web.
+  bool        spins_webs;
+  // Lights the tiles up to this far from it (a square), so the player
+  // sees them from anywhere in line of sight of it; 0 for no light.
+  int         light_radius;
+  // Its attack is a burst: it hits for 1 to `damage` without missing,
+  // blinds the player for BURST_BLIND_DICE d20 turns, and destroys it.
+  bool        bursts;
+  // Can't be seen, except on turns the player notices it: a
+  // NOTICE_CHANCE percent chance each turn, ATTACK_NOTICE_CHANCE on turns
+  // it attacks. See Monster.noticed.
+  bool        invisible;
 } MonsterType;
 
 extern const MonsterType monster_types[M_COUNT];
@@ -156,6 +200,12 @@ typedef struct
   // shown itself (and for every other monster). A hidden mimic doesn't
   // move or attack, and doesn't count as a hostile next to the player.
   int16_t disguise;
+  // For an invisible kind: the player noticed it this turn, so it's shown
+  // and named. Rolled again every turn.
+  bool    noticed;
+  bool    was_noticed; // noticed the turn before, so no new glimpse message
+  bool    attacked;    // attacked the player this turn
+
 } Monster;
 
 // Every concrete item, in one flat list. Its class and subtype are in
@@ -299,6 +349,10 @@ typedef struct
   Item    pack[PACK_SIZE];
   int16_t amulet;      // pack slot of the worn amulet, or NONE
   int     poison;      // turns of poison left; 0 if not poisoned
+  int     stun;        // turns of stun left; while stunned, moves go astray
+  int     stuck;       // tries left to break out of a web; 0 if free
+  int     blind;       // turns of blindness left; blind, the player sees
+                       // only their own tile
   int16_t weapon;      // pack slot of the wielded weapon, or NONE
   int16_t armor;       // pack slot of the worn armor, or NONE
   int     nutrition;   // turns until hunger sets in further; see hunger_stage
@@ -326,10 +380,11 @@ typedef struct
 // with srand() first.
 void level_init(Level *lv, int depth);
 
-// Add the monsters and items for a newly built level: a few monsters,
-// with common kinds more likely than rare ones, a few piles of crowns and, now and then,
+// Add the monsters and items for a newly built level at `depth`: a few
+// monsters, with common kinds more likely than rare ones and none that
+// only turn up deeper (MonsterType.min_depth), a few piles of crowns and, now and then,
 // an amulet. Nothing is put on the stairs.
-void level_populate(Level *lv);
+void level_populate(Level *lv, int depth);
 
 // Put a stack of `count` items of the given kind on top of the pile at
 // (x, y). Returns its index, or NONE if all item slots are in use.
@@ -382,6 +437,13 @@ void monster_kill(Level *lv, int16_t id);
 int16_t monster_spawn_near(Level *lv, uint8_t type, int x, int y,
                            int avoid_x, int avoid_y);
 
+// A random kind of monster that turns up on its own at `depth`, picked in
+// proportion to frequency, worth at most max_xp experience, and other
+// than not_kind (M_COUNT for none). Mimics are left out unless
+// allow_mimics. Returns M_COUNT if no kind fits.
+uint8_t monster_pick(int depth, int max_xp, uint8_t not_kind,
+                     bool allow_mimics);
+
 // True if monster id is hostile and on one of the 8 tiles around (px, py).
 bool monster_next_to(const Level *lv, int16_t id, int px, int py);
 
@@ -391,6 +453,10 @@ void monsters_gain_energy(Level *lv);
 
 // True if monster id is alive and has the energy to act this round.
 bool monster_can_act(const Level *lv, int16_t id);
+// True if monster `id` is of an invisible kind and not noticed this turn.
+bool monster_unseen(const Level *lv, int16_t id);
+// Start of a turn: roll whether the player notices each invisible monster.
+void monsters_roll_notice(Level *lv);
 
 // True if any monster can still act this turn.
 bool monsters_ready(const Level *lv);
