@@ -4,6 +4,7 @@
 //   #   wall that borders a room       .   room floor
 //   ' ' rock (any other wall)          ,   corridor
 //   +   door                           < > up and down stairs
+//   ~   shallow water                  =   deep water
 //
 // '#' and ' ' load the same way; saving picks one by what's next to it.
 // Short lines and missing rows are filled with rock, and trailing spaces
@@ -62,6 +63,8 @@ static char tile_char(const Level *lv, int x, int y)
     case T_DOOR:        return '+';
     case T_STAIRS_UP:   return '<';
     case T_STAIRS_DOWN: return '>';
+    case T_SHALLOW:     return '~';
+    case T_DEEP:        return '=';
     default:            return next_to_room(lv, x, y) ? '#' : ' ';
   }
 }
@@ -78,6 +81,8 @@ static int char_terrain(char c)
     case '+': return T_DOOR;
     case '<': return T_STAIRS_UP;
     case '>': return T_STAIRS_DOWN;
+    case '~': return T_SHALLOW;
+    case '=': return T_DEEP;
     default:  return -1;
   }
 }

@@ -49,6 +49,53 @@ int player_max_hp(void)
   return (game.player.max_hp * hunger_percent() + 50) / 100;
 }
 
+// How far an amulet of ESP reaches while the player can see, in tiles.
+#define ESP_RANGE 15
+
+bool player_senses(int16_t id)
+{
+  const Player *p = &game.player;
+  const Monster *m = &game.level->monsters[id];
+
+  if (p->amulet == NONE ||
+      item_types[p->pack[p->amulet].type].effect != FX_ESP)
+    return false;
+
+  // A shapeshifter's mind stays its own, whatever its shape.
+  if (!m->alive || monster_types[m->true_type].mindless)
+    return false;
+
+  int dx = m->x - p->x;
+  int dy = m->y - p->y;
+
+  return p->blind > 0 || dx * dx + dy * dy <= ESP_RANGE * ESP_RANGE;
+}
+
+bool player_dies(const char *how)
+{
+  Player *p = &game.player;
+
+  p->poison = 0;
+
+  if (p->amulet == NONE ||
+      item_types[p->pack[p->amulet].type].effect != FX_LIFE_SAVING)
+  {
+    p->hp = 0;
+    message("%s", how);
+    return true;
+  }
+
+  p->pack[p->amulet].used = false;
+  p->amulet = NONE;
+  p->hp = player_max_hp();
+
+  // The message lines may be nearly full after a hard round, and this
+  // must not be cut off.
+  clear_message();
+  message("%s But wait! Your amulet crumbles to dust, and you live!", how);
+  return false;
+}
+
 // Change nutrition, and when that changes the hunger stage, scale HP by
 // the same amount as max HP, both down and back up. A living player keeps
 // at least 1 HP.
@@ -98,6 +145,7 @@ void init_player(Player *p, int x, int y)
   p->stun = 0;
   p->stuck = 0;
   p->blind = 0;
+  p->slow = 0;
   p->weapon = NONE;
   p->armor = NONE;
   p->nutrition = NUTRITION_START;
@@ -125,13 +173,50 @@ static void poison_tick(Player *p)
   p->poison--;
 
   if (p->hp <= 0)
-  {
-    p->hp = 0;
-    p->poison = 0;
-    message("You die of poison...");
-  }
+    player_dies("You die of poison...");
   else if (p->poison == 0)
     message("You feel better.");
+}
+
+// Percent chance each turn in water that each iron item the player
+// carries, in use or not, rusts by one level.
+#define SHALLOW_RUST_CHANCE 5
+#define DEEP_RUST_CHANCE 15
+
+// HP lost each turn in deep water.
+#define DEEP_DRAIN 1
+
+// One turn of standing in water, if the player is: iron may rust, and
+// deep water drains health, which the player may die of.
+static void water_tick(Player *p)
+{
+  uint8_t t = game.level->tiles[p->y][p->x].terrain;
+
+  if (!is_water(t))
+    return;
+
+  int chance = t == T_DEEP ? DEEP_RUST_CHANCE : SHALLOW_RUST_CHANCE;
+
+  for (int i = 0; i < PACK_SIZE; i++)
+  {
+    Item *it = &p->pack[i];
+
+    if (it->used && item_types[it->type].iron && it->rust < MAX_RUST &&
+        rand() % 100 < chance)
+    {
+      it->rust++;
+      message("Your %s rusts!", item_types[it->type].name);
+    }
+  }
+
+  if (t != T_DEEP)
+    return;
+
+  p->hp -= DEEP_DRAIN;
+  message("The deep water drains your strength.");
+
+  if (p->hp <= 0)
+    player_dies("You drown...");
 }
 
 void player_tick(void)
@@ -147,6 +232,11 @@ void player_tick(void)
   if (p->hp == 0)
     return;
 
+  water_tick(p);
+
+  if (p->hp == 0)
+    return;
+
   if (p->stun > 0 && --p->stun == 0)
     message("You feel steadier.");
 
@@ -156,6 +246,14 @@ void player_tick(void)
 
     if (p->blind == 0)
       message("You can see again.");
+  }
+
+  if (p->slow > 0)
+  {
+    p->slow--;
+
+    if (p->slow == 0)
+      message("You feel yourself speed up.");
   }
 
   hunger_tick(p);
@@ -235,7 +333,7 @@ static bool key_direction(int key, int *dx, int *dy)
 
 // How long a run waits before a step onto another quarter of the level,
 // in milliseconds.
-#define RUN_FLIP_DELAY 750
+#define RUN_FLIP_DELAY 550
 
 // Set while a run is going, so its steps stop short of webs the player
 // has seen.
@@ -279,6 +377,17 @@ static bool player_step(int dx, int dy)
 
   if (!level_can_enter(game.level, x, y))
     return false;
+
+  // A run stops at the edge of water, and in shallow water it stops
+  // before the deep. Wading on through shallow water is fine.
+  if (running)
+  {
+    uint8_t from = game.level->tiles[game.player.y][game.player.x].terrain;
+    uint8_t to = game.level->tiles[y][x].terrain;
+
+    if (to == T_DEEP || (is_water(to) && !is_water(from)))
+      return false;
+  }
 
   // A run about to flip the view to another quarter waits first, so the
   // player sees where it got to on this one.
@@ -332,7 +441,11 @@ static void bump_monster(int16_t id, int dx, int dy)
 {
   const MonsterType *type = &monster_types[game.level->monsters[id].type];
 
-  if (rand() % 2 == 0)
+  // Swapping would put it where the player is: not into deep water.
+  bool can_swap = type->flies ||
+    game.level->tiles[game.player.y][game.player.x].terrain != T_DEEP;
+
+  if (can_swap && rand() % 2 == 0)
   {
     message("%s%s lets you past.", monster_the(type), type->name);
     monster_move(game.level, id, game.player.x, game.player.y);
@@ -584,6 +697,49 @@ static void wield(void)
   }
 }
 
+// 'd': drop an item from the pack onto the floor. A wielded weapon is let
+// go of first; worn armor and amulets have to be taken off. Uses a turn
+// if it works.
+static void drop(void)
+{
+  Player *p = &game.player;
+
+  if (!carrying(ANY_CLASS))
+  {
+    message("You aren't carrying anything.");
+    return;
+  }
+
+  int slot = choose_from_pack("Drop which item?", ANY_CLASS);
+
+  if (slot == NONE)
+    return;
+
+  if (slot == p->armor || slot == p->amulet)
+  {
+    message("You can't drop something you're wearing.");
+    return;
+  }
+
+  Item *it = &p->pack[slot];
+
+  if (level_put_item(game.level, it, p->x, p->y) == NONE)
+  {
+    message("There's no room to drop anything here.");
+    return;
+  }
+
+  if (slot == p->weapon)
+    p->weapon = NONE;
+
+  char name[80];
+
+  item_name(it, name, sizeof name);
+  message("You drop %s %s.", strchr("aeiou", name[0]) ? "an" : "a", name);
+  it->used = false;
+  end_turn();
+}
+
 // 'W': wear armor from the pack in place of any other. Uses a turn if it
 // works.
 static void wear(void)
@@ -628,7 +784,7 @@ static void take_off_armor(void)
 }
 
 // Out of this many tins, TIN_RESIST_ODDS give each resistance the monster
-// inside has: 2 in 15 for cold and 2 in 15 for poison, never both at once.
+// inside has: 2 in 15 each for cold, poison and fire, never two at once.
 #define TIN_RESIST_IN 15
 #define TIN_RESIST_ODDS 2
 
@@ -637,7 +793,8 @@ static void tin_effect(int kind)
 {
   static const struct { uint8_t bit; const char *text; } gains[] = {
     { RESIST_COLD,   "A pleasant warmth spreads through you." },
-    { RESIST_POISON, "Your blood feels strangely clean." }
+    { RESIST_POISON, "Your blood feels strangely clean." },
+    { RESIST_FIRE,   "You feel a momentary chill." }
   };
   int roll = rand() % TIN_RESIST_IN;
 
@@ -894,7 +1051,7 @@ static void show_attributes(void)
     mvprintw(row++, 2, "%-18s %s (%d%% of max HP and damage)", "Hunger",
              hunger_name(stage), hunger_percent());
 
-  // Turns left in brackets, kept short so all four fit on one line.
+  // Turns left in brackets, kept short so all five fit on one line.
   mvprintw(row, 2, "%-18s", "Conditions (turns)");
 
   const char *sep = " ";
@@ -913,13 +1070,19 @@ static void show_attributes(void)
 
   if (p->stuck > 0)
   {
-    printw("%sstuck in a web", sep);
+    printw("%sstuck", sep);
     sep = ", ";
   }
 
   if (p->blind > 0)
   {
     printw("%sblind (%d)", sep, p->blind);
+    sep = ", ";
+  }
+
+  if (p->slow > 0)
+  {
+    printw("%sslow (%d)", sep, p->slow);
     sep = ", ";
   }
 
@@ -949,10 +1112,11 @@ static void show_attributes(void)
            "Defense", player_defense(), monster_hit_chance());
   row++;
 
+  // All on one line, so the screen still fits in 24 rows.
   mvaddstr(row++, 0, "Resistances");
-  mvprintw(row++, 2, "%-18s %s", "Cold",
-           p->resists & RESIST_COLD ? "yes" : "no");
-  mvprintw(row++, 2, "%-18s %s", "Poison",
+  mvprintw(row++, 2, "Cold: %-5s Fire: %-5s Poison: %s",
+           p->resists & RESIST_COLD ? "yes" : "no",
+           p->resists & RESIST_FIRE ? "yes" : "no",
            p->resists & RESIST_POISON ? "yes" : "no");
   row++;
 
@@ -979,10 +1143,9 @@ static void show_help(void)
     "",
     "  c         chat: hear a remark from someone next to you",
     "  t         talk: hold a conversation with someone next to you",
-    "  , / i     pick up an item / show inventory",
-    "  e         eat",
-    "  M         map of the whole level",
-    "  A         attributes and resistances",
+    "  , / d     pick up / drop an item",
+    "  i / e     show inventory / eat",
+    "  M / A     map of the whole level / attributes and resistances",
     "  w         wield a weapon",
     "  W / T     wear / take off armor",
     "  P / R     put on / take off an amulet",
@@ -1031,6 +1194,8 @@ void handle_input(int input)
   }
   else if (input == ',')
     pick_up();
+  else if (input == 'd')
+    drop();
   else if (input == 'i')
     show_inventory();
   else if (input == 'M')

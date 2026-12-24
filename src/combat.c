@@ -9,6 +9,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 // Percent chance that an attack hits.
 #define HIT_CHANCE 70
@@ -53,6 +54,21 @@
 #define STUN_MAX_ADDED 3
 #define STUN_CAP 8
 
+// Fire breath: how far it reaches, the percent chance a monster lined up
+// with the player breathes instead of moving, and its damage, FIRE_DICE
+// d FIRE_DIE. The animation draws one tile every BREATH_STEP_DELAY
+// milliseconds, then holds the whole line for BREATH_HOLD.
+#define BREATH_RANGE 7
+#define BREATH_CHANCE 25
+#define FIRE_DICE 2
+#define FIRE_DIE 6
+#define BREATH_STEP_DELAY 40
+#define BREATH_HOLD 200
+
+// Turns a slowing touch slows the player for.
+#define SLOW_MIN 10
+#define SLOW_MAX 30
+
 // A burst blinds for this many d20 turns.
 #define BURST_BLIND_DICE 10
 
@@ -69,7 +85,8 @@ static const char *the(const MonsterType *type)
 }
 
 // A monster's name for a message: "the goblin", "Helios", or "something
-// invisible" for an invisible one the player hasn't noticed this turn. `start` capitalises
+// invisible" for an invisible one the player hasn't noticed this turn and
+// doesn't sense. `start` capitalises
 // it for the start of a sentence. Only one call per message, since the
 // result is in a buffer that the next call reuses.
 static const char *name_of(int16_t id, bool start)
@@ -77,7 +94,7 @@ static const char *name_of(int16_t id, bool start)
   static char buf[64];
   const MonsterType *type = &monster_types[game.level->monsters[id].type];
 
-  if (monster_unseen(game.level, id))
+  if (monster_unseen(game.level, id) && !player_senses(id))
     return start ? "Something invisible" : "something invisible";
 
   snprintf(buf, sizeof buf, "%s%s", start ? monster_the(type) : the(type),
@@ -121,10 +138,17 @@ float player_hit_chance(void)
   return chance < MAX_HIT_CHANCE ? chance : MAX_HIT_CHANCE;
 }
 
-// The player's attack, more likely to hit at higher experience levels.
-static bool player_attack_hits(void)
+// The player's attack on monster `id`, more likely to hit at higher
+// experience levels and less likely against worn armor.
+static bool player_attack_hits(int16_t id)
 {
-  return attack_hits_with(player_hit_chance());
+  const Monster *m = &game.level->monsters[id];
+  float chance = player_hit_chance();
+
+  if (m->armor != NONE)
+    chance -= item_types[m->armor].defense * DEFENSE_STEP;
+
+  return attack_hits_with(chance);
 }
 
 int xp_for_next_level(void)
@@ -248,12 +272,8 @@ static void apply_passive(int16_t id)
   game.player.hp -= damage;
   message("You are chilled by %s%s!", the(type), type->name);
 
-  if (game.player.hp <= 0)
-  {
-    game.player.hp = 0;
-    message("You freeze to death...");
+  if (game.player.hp <= 0 && player_dies("You freeze to death..."))
     return;
-  }
 
   m->hp += damage / 2;
 
@@ -274,6 +294,15 @@ static void apply_passive(int16_t id)
   message("%s%s divides!", monster_the(type), type->name);
 }
 
+// When a shapeshifter dies in another shape, say what it really was.
+static void reveal_shifter(int16_t id)
+{
+  const Monster *m = &game.level->monsters[id];
+
+  if (m->type != m->true_type)
+    message("It was a %s!", monster_types[m->true_type].name);
+}
+
 // Kill a monster the player is to blame for, giving the player its
 // experience. One that explodes goes off.
 static void kill_monster(int16_t id)
@@ -283,8 +312,9 @@ static void kill_monster(int16_t id)
   int x = m->x;
   int y = m->y;
 
+  reveal_shifter(id);
   monster_kill(game.level, id);
-  gain_xp(type->xp);
+  gain_xp(monster_types[m->true_type].xp);
 
   if (type->explodes)
   {
@@ -335,10 +365,7 @@ static void explode(int x, int y)
         message("You are caught in the blast!");
 
         if (game.player.hp <= 0)
-        {
-          game.player.hp = 0;
-          message("You die...");
-        }
+          player_dies("You die...");
       }
 
       int16_t id = game.level->tiles[ty][tx].monster;
@@ -365,7 +392,7 @@ void player_attack(int16_t id)
   Monster *m = &game.level->monsters[id];
   const MonsterType *type = &monster_types[m->type];
 
-  if (!player_attack_hits())
+  if (!player_attack_hits(id))
     message("You miss %s.", name_of(id, false));
   else
   {
@@ -467,10 +494,7 @@ static void apply_attack_effect(const MonsterType *type)
       message("You are blasted by icy breath!");
 
       if (game.player.hp <= 0)
-      {
-        game.player.hp = 0;
-        message("You freeze to death...");
-      }
+        player_dies("You freeze to death...");
       break;
     default:
       break;
@@ -505,6 +529,70 @@ static int summon_monsters(uint8_t caster_kind)
   return came;
 }
 
+// Percent chance each turn that a shapeshifter changes shape, and that it
+// then goes back to its own shape, if it's in another.
+#define SHIFT_CHANCE 10
+#define SHIFT_BACK_CHANCE 25
+
+// Random kinds tried for a new shape before giving up for the turn.
+#define SHIFT_TRIES 10
+
+// A new shape for a shapeshifter now of kind `now`: its own, or a kind
+// that could be summoned here, attacks, and doesn't destroy itself doing
+// it. Returns `now` if none turned up.
+static uint8_t choose_shape(uint8_t now, uint8_t true_type)
+{
+  int max_xp = SUMMON_XP_PER_LEVEL * (game.depth + game.player.level);
+
+  if (now != true_type && rand() % 100 < SHIFT_BACK_CHANCE)
+    return true_type;
+
+  for (int i = 0; i < SHIFT_TRIES; i++)
+  {
+    uint8_t kind = monster_pick(game.depth, max_xp, now, false);
+
+    if (kind != M_COUNT && !monster_types[kind].shapeshifts &&
+        monster_types[kind].damage > 0 && !monster_types[kind].bursts)
+      return kind;
+  }
+
+  return now;
+}
+
+void monsters_shapeshift(void)
+{
+  for (int16_t i = 0; i < MAX_MONSTERS; i++)
+  {
+    Monster *m = &game.level->monsters[i];
+
+    if (!m->alive || !monster_types[m->true_type].shapeshifts ||
+        rand() % 100 >= SHIFT_CHANCE)
+      continue;
+
+    uint8_t shape = choose_shape(m->type, m->true_type);
+
+    if (shape == m->type)
+      continue;
+
+    const char *name = monster_types[shape].name;
+
+    // Said before the change, while name_of still gives the old shape,
+    // and only if the player sees it happen.
+    if (game.level->tiles[m->y][m->x].visible &&
+        !monster_unseen(game.level, i))
+    {
+      if (monster_types[shape].invisible)
+        message("%s vanishes!", name_of(i, true));
+      else
+        message("%s turns into %s %s!", name_of(i, true),
+                strchr("aeiou", name[0]) ? "an" : "a", name);
+    }
+
+    m->type = shape;
+    m->noticed = false;
+  }
+}
+
 // A spell cast at the player instead of an attack.
 static void cast_spell(const MonsterType *type, uint8_t spell)
 {
@@ -520,6 +608,18 @@ static void cast_spell(const MonsterType *type, uint8_t spell)
       if (p->stun > STUN_CAP)
         p->stun = STUN_CAP;
       break;
+    case SP_SLOW:
+    {
+      int turns = SLOW_MIN + rand() % (SLOW_MAX - SLOW_MIN + 1);
+
+      message("%s%s touches you! You feel yourself slow down.",
+              monster_the(type), type->name);
+
+      // A second touch doesn't add up; the longer one counts.
+      if (turns > p->slow)
+        p->slow = turns;
+      break;
+    }
     case SP_SUMMON:
     {
       int came = summon_monsters((uint8_t)(type - monster_types));
@@ -580,7 +680,7 @@ static bool slip_away(int16_t id)
       int y = game.player.y + dy;
 
       if ((dx != 0 || dy != 0) && (x != m->x || y != m->y) &&
-          level_can_enter(game.level, x, y))
+          monster_can_enter(game.level, m->type, x, y))
       {
         free_x[n] = x;
         free_y[n] = y;
@@ -614,17 +714,215 @@ static void burst(int16_t id)
 
   p->hp -= damage_roll(type->damage);
 
-  if (p->hp <= 0)
-  {
-    p->hp = 0;
-    message("You die...");
+  if (p->hp <= 0 && player_dies("You die..."))
     return;
-  }
 
   for (int i = 0; i < BURST_BLIND_DICE; i++)
     p->blind += damage_roll(20);
 
   message("You are blinded by the flash!");
+}
+
+// -1, 0 or 1, the sign of v.
+static int sign(int v)
+{
+  return (v > 0) - (v < 0);
+}
+
+// True if the player is in a straight line from monster `id` (across,
+// down or diagonal), 2 to BREATH_RANGE tiles away, with nothing but open
+// ground between them. Sets (*dx, *dy) to the step towards the player.
+static bool lined_up(int16_t id, int *dx, int *dy)
+{
+  const Monster *m = &game.level->monsters[id];
+  int ddx = game.player.x - m->x;
+  int ddy = game.player.y - m->y;
+
+  if (ddx != 0 && ddy != 0 && abs(ddx) != abs(ddy))
+    return false;
+
+  int dist = abs(ddx) > abs(ddy) ? abs(ddx) : abs(ddy);
+
+  if (dist < 2 || dist > BREATH_RANGE)
+    return false;
+
+  *dx = sign(ddx);
+  *dy = sign(ddy);
+
+  for (int s = 1; s < dist; s++)
+    if (game.level->tiles[m->y + *dy * s][m->x + *dx * s].terrain == T_WALL)
+      return false;
+
+  return true;
+}
+
+// The tiles a breath from (x, y) going (dx, dy) reaches: up to
+// BREATH_RANGE, stopping before a wall or the map edge.
+static int breath_length(int x, int y, int dx, int dy)
+{
+  int n = 0;
+
+  while (n < BREATH_RANGE)
+  {
+    int tx = x + dx * (n + 1);
+    int ty = y + dy * (n + 1);
+
+    if (tx < 0 || tx >= MAP_W || ty < 0 || ty >= MAP_H ||
+        game.level->tiles[ty][tx].terrain == T_WALL)
+      break;
+
+    n++;
+  }
+
+  return n;
+}
+
+// Draw the breath growing a tile at a time along its line, in random
+// shades of yellow, orange and red, where it's on screen and in view,
+// then hold it a moment. The next redraw clears it.
+static void show_breath(int x, int y, int dx, int dy, int length)
+{
+  int left, top;
+  chtype glyph = dx == 0 ? '|' : dy == 0 ? '-' : dx == dy ? '\\' : '/';
+
+  static const int fire_pairs[3] = {
+    PAIR_FIRE_YELLOW, PAIR_FIRE_ORANGE, PAIR_FIRE_RED
+  };
+
+  redraw();
+  view_origin(game.player.x, game.player.y, &left, &top);
+
+  for (int s = 1; s <= length; s++)
+  {
+    int tx = x + dx * s;
+    int ty = y + dy * s;
+
+    if (tx >= left && tx < left + VIEW_W && ty >= top && ty < top + VIEW_H &&
+        game.level->tiles[ty][tx].visible)
+    {
+      // Each tile a random shade, so the line flickers like flame.
+      chtype colour = COLOR_PAIR(fire_pairs[rand() % 3]) | A_BOLD;
+
+      mvaddch(ty - top, tx - left, glyph | colour);
+      refresh();
+      napms(BREATH_STEP_DELAY);
+    }
+  }
+
+  refresh();
+  napms(BREATH_HOLD);
+}
+
+// Fire damage to whoever stands on (x, y); water there halves it.
+static int fire_damage(int x, int y)
+{
+  int damage = 0;
+
+  for (int i = 0; i < FIRE_DICE; i++)
+    damage += damage_roll(FIRE_DIE);
+
+  if (is_water(game.level->tiles[y][x].terrain))
+    damage /= 2;
+
+  return damage;
+}
+
+// The breath reaches the player, who may resist it or die of it.
+static void burn_player(void)
+{
+  if (resists(RESIST_FIRE))
+  {
+    message("You feel mildly warm.");
+    return;
+  }
+
+  game.player.hp -= fire_damage(game.player.x, game.player.y);
+  message("You are engulfed in flames!");
+
+  if (game.player.hp <= 0)
+    player_dies("You burn to death...");
+}
+
+// The breath reaches monster `id`, which takes the same damage unless it
+// resists fire. One it kills gives the player no experience, but still
+// explodes if it's the kind that does.
+static void burn_monster(int16_t id)
+{
+  Monster *m = &game.level->monsters[id];
+  const MonsterType *type = &monster_types[m->type];
+
+  if (type->resists & RESIST_FIRE)
+    return;
+
+  m->hp -= fire_damage(m->x, m->y);
+
+  if (m->hp > 0)
+    return;
+
+  int x = m->x;
+  int y = m->y;
+
+  // Its body shows what it was, so name it even if invisible.
+  m->noticed = true;
+  message("%s burns to death!", name_of(id, true));
+  reveal_shifter(id);
+  monster_kill(game.level, id);
+
+  if (type->explodes)
+  {
+    message("%s%s explodes!", monster_the(type), type->name);
+    explode(x, y);
+  }
+}
+
+// Monster `id` breathes fire along (dx, dy): the animation first, then
+// everything on the line burns, the player included.
+static void breathe(int16_t id, int dx, int dy)
+{
+  const Monster *m = &game.level->monsters[id];
+  int x = m->x;
+  int y = m->y;
+  int length = breath_length(x, y, dx, dy);
+
+  if (game.level->tiles[y][x].visible)
+    message("%s breathes fire!", name_of(id, true));
+  else
+    message("A blast of fire roars towards you!");
+
+  show_breath(x, y, dx, dy, length);
+
+  for (int s = 1; s <= length && game.player.hp > 0; s++)
+  {
+    int tx = x + dx * s;
+    int ty = y + dy * s;
+
+    if (tx == game.player.x && ty == game.player.y)
+      burn_player();
+
+    int16_t other = game.level->tiles[ty][tx].monster;
+
+    if (other != NONE)
+      burn_monster(other);
+  }
+}
+
+void monsters_breathe(void)
+{
+  for (int16_t i = 0; i < MAX_MONSTERS && game.player.hp > 0; i++)
+  {
+    Monster *m = &game.level->monsters[i];
+    int dx, dy;
+
+    if (!monster_can_act(game.level, i) ||
+        !monster_types[m->type].fire_breath || m->disguise != NONE ||
+        monster_next_to(game.level, i, game.player.x, game.player.y) ||
+        !lined_up(i, &dx, &dy) || rand() % 100 >= BREATH_CHANCE)
+      continue;
+
+    breathe(i, dx, dy);
+    // Breathing is its action this round, so it doesn't move as well.
+    m->energy -= 1.0f;
+  }
 }
 
 // One attack by a monster on the player, who may die of it. A monster
@@ -669,14 +967,26 @@ static void monster_attack(int16_t id)
     return;
   }
 
-  game.player.hp -= damage_roll(type->damage);
-  message(unseen ? "%s hits you!" : "%s hits!", name_of(id, true));
+  int weapon = game.level->monsters[id].weapon;
+  int damage = damage_roll(type->damage);
+
+  if (weapon != NONE)
+  {
+    damage += random_round(item_types[weapon].attack);
+
+    if (unseen)
+      message("%s hits you!", name_of(id, true));
+    else
+      message("%s hits you with its %s!", name_of(id, true),
+              item_types[weapon].name);
+  }
+  else
+    message(unseen ? "%s hits you!" : "%s hits!", name_of(id, true));
+
+  game.player.hp -= damage;
 
   if (game.player.hp <= 0)
-  {
-    game.player.hp = 0;
-    message("You die...");
-  }
+    player_dies("You die...");
   else
     apply_attack_effect(type);
 }

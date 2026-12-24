@@ -24,7 +24,10 @@ typedef enum
   T_CORRIDOR,
   T_DOOR,
   T_STAIRS_UP,
-  T_STAIRS_DOWN
+  T_STAIRS_DOWN,
+  T_SHALLOW,           // shallow water: can rust iron
+  T_DEEP               // deep water: rusts iron faster and drains health;
+                       // only monsters that fly go in
 } Terrain;
 
 typedef struct
@@ -55,6 +58,9 @@ typedef enum
   M_YELLOW_LIGHT,      // glows; bursts next to the player, blinding them
   M_STALKER,           // invisible, but now and then noticed
   M_TITAN,             // strong and deep down; stuns and summons monsters
+  M_RED_NAGA,          // breathes fire along a line from a distance
+  M_SKELETON,          // may carry a weapon and armor; its touch slows
+  M_DOPPELGANGER,      // looks like the player, and takes monsters' shapes
   M_COUNT              // number of monster types; keep last
 } MonsterKind;
 
@@ -95,7 +101,8 @@ typedef enum
 {
   SP_NONE,
   SP_STUN,             // stuns the player for a while; see Player.stun
-  SP_SUMMON            // brings 1 to 8 monsters around the player
+  SP_SUMMON,           // brings 1 to 8 monsters around the player
+  SP_SLOW              // a slowing touch; see Player.slow
 } Spell;
 
 // Most spells one kind of monster knows.
@@ -113,7 +120,8 @@ typedef struct
 enum
 {
   RESIST_COLD   = 1,
-  RESIST_POISON = 2
+  RESIST_POISON = 2,
+  RESIST_FIRE   = 4
 };
 
 // Stats shared by every monster of one kind.
@@ -180,6 +188,20 @@ typedef struct
   // NOTICE_CHANCE percent chance each turn, ATTACK_NOTICE_CHANCE on turns
   // it attacks. See Monster.noticed.
   bool        invisible;
+  // From a distance, sometimes breathes fire at the player along a
+  // straight line (across, down or diagonal), up to BREATH_RANGE tiles,
+  // burning everything on the way.
+  bool        fire_breath;
+  // Turns up with a random weapon and armor now and then, uses them like
+  // the player does, and drops them when killed; see Monster.weapon.
+  bool        armed;
+  // Now and then turns into another kind of monster, or back into itself;
+  // see Monster.true_type.
+  bool        shapeshifts;
+  // Has no mind, so an amulet of ESP doesn't show it.
+  bool        mindless;
+  // Crosses deep water, which other monsters keep out of.
+  bool        flies;
 } MonsterType;
 
 extern const MonsterType monster_types[M_COUNT];
@@ -205,7 +227,15 @@ typedef struct
   bool    noticed;
   bool    was_noticed; // noticed the turn before, so no new glimpse message
   bool    attacked;    // attacked the player this turn
-
+  // The ItemKind of the weapon it wields and the armor it wears, or NONE.
+  // The weapon's attack adds to its damage, the armor's defense makes the
+  // player's attacks less likely to hit, and both drop when it dies.
+  int16_t weapon;
+  int16_t armor;
+  // The MonsterKind it really is. Differs from `type` only for a
+  // shapeshifter in another shape: it then looks, fights and resists like
+  // `type`, but keeps its own hp, and gives its own kind's experience.
+  uint8_t true_type;
 } Monster;
 
 // Every concrete item, in one flat list. Its class and subtype are in
@@ -214,6 +244,8 @@ typedef enum
 {
   I_COIN,              // a pile of crowns
   I_FETISH_HEALTH,     // amulet: regenerates HP while worn
+  I_AMULET_ESP,        // amulet: senses monsters' minds while worn
+  I_AMULET_LIFE,       // amulet: saves its wearer from death, once
   I_IRON_DAGGER,       // weapon
   I_AXE,               // weapon
   I_LEATHER_ARMOR,     // armor
@@ -236,14 +268,17 @@ typedef enum
 typedef enum
 {
   AM_NONE,             // not an amulet
-  AM_FETISH
+  AM_FETISH,
+  AM_AMULET
 } AmuletKind;
 
 // What an item does while worn.
 typedef enum
 {
   FX_NONE,
-  FX_REGEN             // 1 HP every `period` turns
+  FX_REGEN,            // 1 HP every `period` turns
+  FX_ESP,              // shows monsters with minds; see player_senses
+  FX_LIFE_SAVING       // undoes one death, then is gone; see player_dies
 } Effect;
 
 // What every item of one kind looks like and does.
@@ -265,6 +300,8 @@ typedef struct
   float       defense;
   // Food: turns of hunger one serving takes away.
   int         nutrition;
+  // Made at least partly of iron, so water can rust it.
+  bool        iron;
 } ItemType;
 
 extern const ItemType item_types[I_COUNT];
@@ -277,6 +314,7 @@ typedef struct
   int     y;
   int     count;       // how many are in this stack, e.g. crowns in a pile
   int     corrosion;   // acid damage, 0 to MAX_CORROSION; see item_attack
+  int     rust;        // water damage to iron, 0 to MAX_RUST; same effect
   int     content;     // I_TIN: the MonsterKind inside
   int16_t next;        // next item on the same tile, or NONE
 } Item;
@@ -284,8 +322,11 @@ typedef struct
 // Most times acid can corrode one item.
 #define MAX_CORROSION 3
 
-// An item's attack and defense after corrosion: each level of it takes
-// CORROSION_STEP (in game.c) off both, though never below 0.
+// Most times water can rust one item.
+#define MAX_RUST 3
+
+// An item's attack and defense after corrosion and rust: each level of
+// either takes DAMAGE_STEP (in game.c) off both, though never below 0.
 float item_attack(const Item *it);
 float item_defense(const Item *it);
 
@@ -294,7 +335,7 @@ float item_defense(const Item *it);
 const char *item_condition(const Item *it);
 
 // The item's full name, with its condition and, for a tin, what's in it:
-// "very corroded axe", "tin of blue jelly".
+// "very corroded axe", "rusty iron dagger", "tin of blue jelly".
 void item_name(const Item *it, char *buf, size_t size);
 
 // Inventory slots, one per letter a to z.
@@ -353,6 +394,8 @@ typedef struct
   int     stuck;       // tries left to break out of a web; 0 if free
   int     blind;       // turns of blindness left; blind, the player sees
                        // only their own tile
+  int     slow;        // turns of slowness left; slowed, monsters get two
+                       // turns' worth of actions for each of the player's
   int16_t weapon;      // pack slot of the wielded weapon, or NONE
   int16_t armor;       // pack slot of the worn armor, or NONE
   int     nutrition;   // turns until hunger sets in further; see hunger_stage
@@ -401,10 +444,19 @@ int level_take_coins(Level *lv, int x, int y);
 // Take the top item off the pile at (x, y): copy it to *out and free its
 // slot. Returns false, changing nothing, if there is no item there.
 bool level_take_item(Level *lv, int x, int y, Item *out);
+// Put a copy of *it, such as one from the player's pack, on top of the
+// pile at (x, y), keeping its count, condition and contents. Returns its
+// index, or NONE if the level has no room for another item.
+int16_t level_put_item(Level *lv, const Item *it, int x, int y);
 
 // True if (x, y) is in bounds, not a wall, and has no monster on it.
 // Does not check for the player.
 bool level_can_enter(const Level *lv, int x, int y);
+// The same for a monster of the given kind, which also keeps out of deep
+// water unless it flies.
+bool monster_can_enter(const Level *lv, uint8_t type, int x, int y);
+// True for shallow and deep water.
+bool is_water(uint8_t terrain);
 
 // "The " for a kind of monster ("The goblin"), "" for a named one whose
 // name starts with a capital ("Helios"), for the start of a sentence.

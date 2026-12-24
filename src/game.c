@@ -30,11 +30,13 @@ const MonsterType monster_types[M_COUNT] = {
     .name = "killer bee", .glyph = 'b', .max_hp = 2, .damage = 1, .speed = 2.0f,
     .xp = 3, .frequency = 2, .attack_effect = AE_POISON, .effect_chance = 25,
     .resists = RESIST_POISON,
-    .group_chance = 75, .group_min = 2, .group_max = 3, .tinnable = true
+    .group_chance = 75, .group_min = 2, .group_max = 3, .tinnable = true,
+    .flies = true
   },
   [M_ACID_BLOB] = {
     .name = "acid blob", .glyph = 'B', .max_hp = 6, .damage = 2, .speed = 0.5f,
-    .xp = 4, .frequency = 3, .attack_effect = AE_ACID, .effect_chance = 50, .tinnable = true
+    .xp = 4, .frequency = 3, .attack_effect = AE_ACID, .effect_chance = 50, .tinnable = true,
+    .mindless = true
   },
   [M_WINTER_WOLF] = {
     .name = "winter wolf", .glyph = 'd', .max_hp = 12, .damage = 4,
@@ -43,16 +45,20 @@ const MonsterType monster_types[M_COUNT] = {
   },
   [M_GAS_SPORE] = {
     .name = "gas spore", .glyph = 'e', .max_hp = 3, .damage = 0, .speed = 0.5f,
-    .xp = 3, .frequency = 2, .explodes = true, .tinnable = false
+    .xp = 3, .frequency = 2, .explodes = true, .tinnable = false,
+    .mindless = true,
+    .flies = true
   },
   [M_BLUE_JELLY] = {
     .name = "blue jelly", .glyph = 'j', .max_hp = 10, .damage = 0, .speed = 0.0f,
     .xp = 6, .frequency = 2, .passive = AE_COLD,
-    .resists = RESIST_COLD | RESIST_POISON, .tinnable = true
+    .resists = RESIST_COLD | RESIST_POISON, .tinnable = true,
+    .mindless = true
   },
   [M_MIMIC] = {
     .name = "mimic", .glyph = 'm', .max_hp = 15, .damage = 6, .speed = 0.5f,
-    .xp = 12, .frequency = 1, .mimics = true, .tinnable = false
+    .xp = 12, .frequency = 1, .mimics = true, .tinnable = false,
+    .mindless = true
   },
   [M_ORC_SHAMAN] = {
     .name = "orc shaman", .glyph = 'o', .max_hp = 6, .damage = 2,
@@ -68,7 +74,9 @@ const MonsterType monster_types[M_COUNT] = {
   [M_YELLOW_LIGHT] = {
     .name = "yellow light", .glyph = 'y', .max_hp = 3, .damage = 4,
     .speed = 1.25f, .xp = 4, .frequency = 1, .light_radius = 2,
-    .bursts = true, .tinnable = false
+    .bursts = true, .tinnable = false,
+    .mindless = true,
+    .flies = true
   },
   [M_STALKER] = {
     .name = "stalker", .glyph = 'E', .max_hp = 20, .damage = 4,
@@ -79,6 +87,24 @@ const MonsterType monster_types[M_COUNT] = {
     .name = "titan", .glyph = 'H', .max_hp = 50, .damage = 8,
     .speed = 1.0f, .xp = 60, .frequency = 1, .min_depth = 6,
     .spells = { { SP_STUN, 10 }, { SP_SUMMON, 10 } }, .tinnable = false
+  },
+  [M_RED_NAGA] = {
+    .name = "red naga", .glyph = 'N', .max_hp = 18, .damage = 4,
+    .speed = 1.0f, .xp = 18, .frequency = 1, .min_depth = 3,
+    .fire_breath = true, .resists = RESIST_FIRE | RESIST_POISON,
+    .tinnable = true
+  },
+  [M_SKELETON] = {
+    .name = "skeleton", .glyph = 'Z', .max_hp = 14, .damage = 3,
+    .speed = 0.75f, .xp = 12, .frequency = 2, .min_depth = 2,
+    .armed = true, .spells = { { SP_SLOW, 15 } },
+    .resists = RESIST_COLD | RESIST_POISON, .tinnable = false,
+    .mindless = true
+  },
+  [M_DOPPELGANGER] = {
+    .name = "doppelganger", .glyph = '@', .max_hp = 20, .damage = 5,
+    .speed = 1.0f, .xp = 20, .frequency = 1, .min_depth = 3,
+    .shapeshifts = true, .tinnable = false
   },
 };
 
@@ -151,13 +177,21 @@ const ItemType item_types[I_COUNT] = {
     .name = "fetish of health", .glyph = '"', .item_class = IC_AMULET,
     .subtype = AM_FETISH, .effect = FX_REGEN, .period = 10
   },
+  [I_AMULET_ESP] = {
+    .name = "amulet of ESP", .glyph = '"', .item_class = IC_AMULET,
+    .subtype = AM_AMULET, .effect = FX_ESP
+  },
+  [I_AMULET_LIFE] = {
+    .name = "amulet of life saving", .glyph = '"', .item_class = IC_AMULET,
+    .subtype = AM_AMULET, .effect = FX_LIFE_SAVING
+  },
   [I_IRON_DAGGER] = {
     .name = "iron dagger", .glyph = ')', .item_class = IC_WEAPON,
-    .subtype = AM_NONE, .effect = FX_NONE, .attack = 2.0f, .defense = 2.0f
+    .subtype = AM_NONE, .effect = FX_NONE, .attack = 2.0f, .defense = 2.0f, .iron = true
   },
   [I_AXE] = {
     .name = "axe", .glyph = ')', .item_class = IC_WEAPON,
-    .subtype = AM_NONE, .effect = FX_NONE, .attack = 3.5f, .defense = 1.5f
+    .subtype = AM_NONE, .effect = FX_NONE, .attack = 3.5f, .defense = 1.5f, .iron = true
   },
   [I_LEATHER_ARMOR] = {
     .name = "leather armor", .glyph = '[', .item_class = IC_ARMOR,
@@ -165,7 +199,7 @@ const ItemType item_types[I_COUNT] = {
   },
   [I_STUDDED_ARMOR] = {
     .name = "studded leather armor", .glyph = '[', .item_class = IC_ARMOR,
-    .subtype = AM_NONE, .effect = FX_NONE, .defense = 3.0f
+    .subtype = AM_NONE, .effect = FX_NONE, .defense = 3.0f, .iron = true
   },
   [I_FOOD_RATION] = {
     .name = "food ration", .glyph = '%', .item_class = IC_FOOD,
@@ -177,23 +211,24 @@ const ItemType item_types[I_COUNT] = {
   },
 };
 
-// What each level of corrosion takes off an item's attack and defense.
-#define CORROSION_STEP 0.5f
+// What each level of corrosion or rust takes off an item's attack and
+// defense.
+#define DAMAGE_STEP 0.5f
 
-static float corroded(float value, const Item *it)
+static float worn_down(float value, const Item *it)
 {
-  value -= it->corrosion * CORROSION_STEP;
+  value -= (it->corrosion + it->rust) * DAMAGE_STEP;
   return value > 0.0f ? value : 0.0f;
 }
 
 float item_attack(const Item *it)
 {
-  return corroded(item_types[it->type].attack, it);
+  return worn_down(item_types[it->type].attack, it);
 }
 
 float item_defense(const Item *it)
 {
-  return corroded(item_types[it->type].defense, it);
+  return worn_down(item_types[it->type].defense, it);
 }
 
 const char *item_condition(const Item *it)
@@ -207,8 +242,11 @@ const char *item_condition(const Item *it)
 
 void item_name(const Item *it, char *buf, size_t size)
 {
-  int len = snprintf(buf, size, "%s%s", item_condition(it),
-                     item_types[it->type].name);
+  static const char *const rust[MAX_RUST + 1] = {
+    "", "rusty ", "very rusty ", "thoroughly rusty "
+  };
+  int len = snprintf(buf, size, "%s%s%s", rust[it->rust],
+                     item_condition(it), item_types[it->type].name);
 
   if (it->type == I_TIN && len >= 0 && (size_t)len < size)
     snprintf(buf + len, size - len, " of %s", monster_types[it->content].name);
@@ -756,6 +794,56 @@ static void place_stairs(Level *lv, int depth)
   }
 }
 
+// One room in this many, of those big enough, has a pool.
+#define POOL_CHANCE 4
+
+// Smallest room that can have one.
+#define POOL_ROOM_MIN_W 5
+#define POOL_ROOM_MIN_H 4
+
+// Fill the middle of a room with water, leaving a ring of floor along its
+// walls, so every door can be reached dry. Corners are left out at random
+// to vary the shape, and stairs and the start spot stay dry. Water with
+// water on all four sides is deep.
+static void place_pool(Level *lv, const Room *r)
+{
+  int left = r->x + 1, right = r->x + r->w - 2;
+  int top = r->y + 1, bottom = r->y + r->h - 2;
+
+  for (int y = top; y <= bottom; y++)
+  {
+    for (int x = left; x <= right; x++)
+    {
+      bool corner = (x == left || x == right) && (y == top || y == bottom);
+
+      if (lv->tiles[y][x].terrain == T_FLOOR &&
+          (x != lv->up_x || y != lv->up_y) && !(corner && rand() % 2 == 0))
+        lv->tiles[y][x].terrain = T_SHALLOW;
+    }
+  }
+
+  for (int y = top; y <= bottom; y++)
+    for (int x = left; x <= right; x++)
+      if (is_water(lv->tiles[y][x].terrain) &&
+          is_water(lv->tiles[y - 1][x].terrain) &&
+          is_water(lv->tiles[y + 1][x].terrain) &&
+          is_water(lv->tiles[y][x - 1].terrain) &&
+          is_water(lv->tiles[y][x + 1].terrain))
+        lv->tiles[y][x].terrain = T_DEEP;
+}
+
+static void place_pools(Level *lv)
+{
+  for (int i = 0; i < lv->room_count; i++)
+  {
+    const Room *r = &lv->rooms[i];
+
+    if (r->w >= POOL_ROOM_MIN_W && r->h >= POOL_ROOM_MIN_H &&
+        rand() % POOL_CHANCE == 0)
+      place_pool(lv, r);
+  }
+}
+
 void level_init(Level *lv, int depth)
 {
   // If the rooms can't all be joined, throw the layout away and try a new
@@ -771,6 +859,7 @@ void level_init(Level *lv, int depth)
   }
 
   place_stairs(lv, depth);
+  place_pools(lv);
 
   for (int i = 0; i < MAX_MONSTERS; i++)
   {
@@ -936,6 +1025,20 @@ int16_t item_spawn(Level *lv, uint8_t type, int count, int x, int y)
   return NONE;
 }
 
+int16_t level_put_item(Level *lv, const Item *it, int x, int y)
+{
+  int16_t id = item_spawn(lv, it->type, it->count, x, y);
+
+  if (id != NONE)
+  {
+    lv->items[id].corrosion = it->corrosion;
+    lv->items[id].rust = it->rust;
+    lv->items[id].content = it->content;
+  }
+
+  return id;
+}
+
 int level_take_coins(Level *lv, int x, int y)
 {
   int total = 0;
@@ -987,6 +1090,17 @@ bool level_can_enter(const Level *lv, int x, int y)
   return t->terrain != T_WALL && t->monster == NONE;
 }
 
+bool is_water(uint8_t terrain)
+{
+  return terrain == T_SHALLOW || terrain == T_DEEP;
+}
+
+bool monster_can_enter(const Level *lv, uint8_t type, int x, int y)
+{
+  return level_can_enter(lv, x, y) &&
+         (lv->tiles[y][x].terrain != T_DEEP || monster_types[type].flies);
+}
+
 int16_t monster_spawn_in_room(Level *lv, uint8_t type)
 {
   // random_room_tile only picks plain floor, but the tile may already
@@ -1007,6 +1121,11 @@ int16_t monster_spawn_in_room(Level *lv, uint8_t type)
   return NONE;
 }
 
+// Percent chances that an armed monster turns up with a weapon, and with
+// armor; each is rolled on its own.
+#define ARMED_WEAPON_CHANCE 60
+#define ARMED_ARMOR_CHANCE 40
+
 int16_t monster_spawn(Level *lv, uint8_t type, int x, int y)
 {
   if (type >= M_COUNT || !level_can_enter(lv, x, y))
@@ -1019,11 +1138,24 @@ int16_t monster_spawn(Level *lv, uint8_t type, int x, int y)
       lv->monsters[i] = (Monster){
         .alive = true,
         .type = type,
+        .true_type = type,
         .x = x,
         .y = y,
         .hp = monster_types[type].max_hp,
-        .disguise = monster_types[type].mimics ? rand() % I_COUNT : NONE
+        .disguise = monster_types[type].mimics ? rand() % I_COUNT : NONE,
+        .weapon = NONE,
+        .armor = NONE
       };
+
+      if (monster_types[type].armed)
+      {
+        if (rand() % 100 < ARMED_WEAPON_CHANCE)
+          lv->monsters[i].weapon = random_item_of_class(IC_WEAPON);
+
+        if (rand() % 100 < ARMED_ARMOR_CHANCE)
+          lv->monsters[i].armor = random_item_of_class(IC_ARMOR);
+      }
+
       lv->tiles[y][x].monster = i;
       return i;
     }
@@ -1048,6 +1180,13 @@ void monster_kill(Level *lv, int16_t id)
 
   lv->tiles[m->y][m->x].monster = NONE;
   m->alive = false;
+
+  // What it carried falls where it died.
+  if (m->weapon != NONE)
+    item_spawn(lv, m->weapon, 1, m->x, m->y);
+
+  if (m->armor != NONE)
+    item_spawn(lv, m->armor, 1, m->x, m->y);
 }
 
 bool monster_next_to(const Level *lv, int16_t id, int px, int py)
@@ -1113,7 +1252,23 @@ void monsters_spend_energy(Level *lv)
 
 // A web spinner leaves a web on the tile it moved off one move in this
 // many.
-#define WEB_CHANCE 6
+#define WEB_CHANCE 12
+
+// The most webs on a level at once. Spinners stop there until the player
+// tears one down.
+#define MAX_WEBS 12
+
+static int count_webs(const Level *lv)
+{
+  int count = 0;
+
+  for (int y = 0; y < MAP_H; y++)
+    for (int x = 0; x < MAP_W; x++)
+      if (lv->tiles[y][x].web)
+        count++;
+
+  return count;
+}
 
 // After a monster of kind `type` moves off (x, y): if it spins webs, maybe
 // leave one there. Only on room floor and in corridors, never on doors or
@@ -1124,7 +1279,7 @@ static void maybe_spin_web(Level *lv, uint8_t type, int x, int y)
 
   if (monster_types[type].spins_webs && !t->web &&
       (t->terrain == T_FLOOR || t->terrain == T_CORRIDOR) &&
-      rand() % WEB_CHANCE == 0)
+      rand() % WEB_CHANCE == 0 && count_webs(lv) < MAX_WEBS)
     t->web = true;
 }
 
@@ -1145,7 +1300,7 @@ void monsters_wander(Level *lv, int px, int py)
     int x = m->x + dx[dir];
     int y = m->y + dy[dir];
 
-    if ((x != px || y != py) && level_can_enter(lv, x, y))
+    if ((x != px || y != py) && monster_can_enter(lv, m->type, x, y))
     {
       int from_x = m->x;
       int from_y = m->y;

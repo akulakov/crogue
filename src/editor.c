@@ -54,6 +54,8 @@ static const char *const terrain_names[] = {
   [T_DOOR]        = "door",
   [T_STAIRS_UP]   = "up stairs",
   [T_STAIRS_DOWN] = "down stairs",
+  [T_SHALLOW]     = "shallow water",
+  [T_DEEP]        = "deep water",
 };
 
 // ---- Changing the map ----
@@ -136,7 +138,8 @@ static bool in_inner_map(int x, int y)
 
 static bool is_room_inside(uint8_t t)
 {
-  return t == T_FLOOR || t == T_STAIRS_UP || t == T_STAIRS_DOWN;
+  return t == T_FLOOR || t == T_STAIRS_UP || t == T_STAIRS_DOWN ||
+         is_water(t);
 }
 
 static bool is_corridor(uint8_t t)
@@ -586,7 +589,7 @@ static void show_editor_help(void)
     "  h   l",
     "  b j n",
     "",
-    "  # . ,     brush: wall, floor, corridor",
+    "  # . , ~ = brush: wall, floor, corridor, shallow or deep water",
     "  < >       brush: up stairs, down stairs (one of each per map)",
     "  space     paint the tile under the cursor",
     "  p         pen down/up: paint every tile the cursor moves over;",
@@ -748,6 +751,8 @@ static bool editor_key(int key)
     case ',': brush = T_CORRIDOR;    break;
     case '<': brush = T_STAIRS_UP;   break;
     case '>': brush = T_STAIRS_DOWN; break;
+    case '~': brush = T_SHALLOW;     break;
+    case '=': brush = T_DEEP;        break;
 
     case ' ':
       set_terrain(cur_x, cur_y, brush);

@@ -107,6 +107,16 @@ void curses_setup(void)
     init_pair(PAIR_EXPLOSION, many ? 208 : COLOR_RED, bg);
     // 226 is bright yellow.
     init_pair(PAIR_LIGHT, many ? 226 : COLOR_YELLOW, bg);
+    // Fire: 220 gold, 208 orange and 196 red. With only 8 colours there's
+    // no orange, so it's yellow or red too.
+    init_pair(PAIR_FIRE_YELLOW, many ? 220 : COLOR_YELLOW, bg);
+    init_pair(PAIR_FIRE_ORANGE, many ? 208 : COLOR_YELLOW, bg);
+    init_pair(PAIR_FIRE_RED, many ? 196 : COLOR_RED, bg);
+    // 213 is light magenta.
+    init_pair(PAIR_SENSED, many ? 213 : COLOR_MAGENTA, bg);
+    // 117 is light blue and 33 a darker one.
+    init_pair(PAIR_SHALLOW, many ? 117 : COLOR_CYAN, bg);
+    init_pair(PAIR_DEEP, many ? 33 : COLOR_BLUE, bg);
   }
 }
 
@@ -120,6 +130,8 @@ static char terrain_glyph(uint8_t terrain)
     case T_DOOR:        return '+';
     case T_STAIRS_UP:   return '<';
     case T_STAIRS_DOWN: return '>';
+    case T_SHALLOW:
+    case T_DEEP:        return '~';
     default:            return '?';
   }
 }
@@ -218,6 +230,8 @@ void draw_level(const Level *lv, int left, int top)
     {
       const Tile *t = &lv->tiles[y][x];
       chtype glyph;
+      chtype lit = lit_attr;
+      chtype dim = A_DIM;
 
       if (!t->explored)
         glyph = ' ';
@@ -225,6 +239,14 @@ void draw_level(const Level *lv, int left, int top)
         glyph = WEB_GLYPH;
       else if (t->first_item != NONE)
         glyph = item_types[lv->items[t->first_item].type].glyph;
+      else if (is_water(t->terrain))
+      {
+        // Water keeps its colour out of view too, since only that tells
+        // shallow from deep.
+        glyph = terrain_glyph(t->terrain);
+        lit = COLOR_PAIR(t->terrain == T_DEEP ? PAIR_DEEP : PAIR_SHALLOW);
+        dim |= lit;
+      }
       else if (t->terrain != T_WALL)
         glyph = terrain_glyph(t->terrain);
       else if (shown_wall(lv, x, y))
@@ -232,7 +254,7 @@ void draw_level(const Level *lv, int left, int top)
       else
         glyph = ' ';
 
-      mvaddch(y - top, x - left, t->visible ? glyph | lit_attr : glyph | A_DIM);
+      mvaddch(y - top, x - left, glyph | (t->visible ? lit : dim));
     }
   }
 
@@ -403,8 +425,38 @@ static void draw_status(void)
   if (game.player.blind > 0)
   {
     attron(A_BOLD);
-    addstr("Blind");
+    addstr("Blind  ");
     attroff(A_BOLD);
+  }
+
+  if (game.player.slow > 0)
+  {
+    attron(A_BOLD);
+    addstr("Slow");
+    attroff(A_BOLD);
+  }
+}
+
+// Monsters the player senses but doesn't see, in their own colour. Only
+// the monster shows, not the map around it. Shapeshifters show as what
+// they really are.
+static void draw_sensed(int left, int top)
+{
+  for (int16_t i = 0; i < MAX_MONSTERS; i++)
+  {
+    const Monster *m = &game.level->monsters[i];
+
+    if (!player_senses(i) || m->x < left || m->x >= left + VIEW_W ||
+        m->y < top || m->y >= top + VIEW_H)
+      continue;
+
+    if (game.level->tiles[m->y][m->x].visible &&
+        !monster_unseen(game.level, i))
+      continue;
+
+    mvaddch(m->y - top, m->x - left,
+            monster_types[m->true_type].glyph | COLOR_PAIR(PAIR_SENSED) |
+            A_BOLD);
   }
 }
 
@@ -417,6 +469,7 @@ static void draw(void)
 
   view_origin(game.player.x, game.player.y, &left, &top);
   draw_level(game.level, left, top);
+  draw_sensed(left, top);
   draw_status();
   mvaddch(game.player.y - top, game.player.x - left, '@');
   draw_message();
@@ -606,7 +659,7 @@ void update_view(void)
 
 // "You glimpse a stalker!" for each invisible monster newly noticed this
 // turn and in view, unless it attacked: its attack message names it
-// already. Called after the view update.
+// already. One the player senses anyway is no surprise, so it's skipped. Called after the view update.
 static void report_glimpses(void)
 {
   for (int i = 0; i < MAX_MONSTERS; i++)
@@ -615,7 +668,8 @@ static void report_glimpses(void)
     const MonsterType *type = &monster_types[m->type];
 
     if (m->alive && type->invisible && m->noticed && !m->was_noticed &&
-        !m->attacked && game.level->tiles[m->y][m->x].visible)
+        !m->attacked && !player_senses(i) &&
+        game.level->tiles[m->y][m->x].visible)
       message("You glimpse %s %s!",
               strchr("aeiou", type->name[0]) ? "an" : "a", type->name);
   }
@@ -624,16 +678,26 @@ static void report_glimpses(void)
 void end_turn(void)
 {
   game.turn++;
+  // Before energy is handed out, so a new shape has its own speed at once.
+  monsters_shapeshift();
+
   // Monsters gain their speed in energy, then act in rounds while any
   // has 1 energy left: next to the player they attack, otherwise they
   // move. Fast ones take part in more rounds.
   monsters_gain_energy(game.level);
+
+  // Slowed, the player is half as fast: monsters get a second turn's
+  // worth of energy.
+  if (game.player.slow > 0)
+    monsters_gain_energy(game.level);
+
   // Attacks may roll again, with a better chance.
   monsters_roll_notice(game.level);
 
   while (monsters_ready(game.level))
   {
     monsters_attack();
+    monsters_breathe();
     monsters_wander(game.level, game.player.x, game.player.y);
     monsters_spend_energy(game.level);
   }

@@ -7,19 +7,20 @@
 
 Game game;
 
-// Killer bees, orc shamans, yellow lights, stalkers and titans added to
-// level 1 on a debug start.
+// Killer bees, orc shamans, yellow lights, stalkers, titans and red nagas
+// added to level 1 on a debug start.
 #define DEBUG_BEES 1
 #define DEBUG_SHAMANS 1
 #define DEBUG_LIGHTS 1
 #define DEBUG_STALKERS 15
 #define DEBUG_TITANS 5
+#define DEBUG_NAGAS 5
 
 static void new_game(bool debug_start);
 
 int main(int argc, char **argv)
 {
-  // -d: debug start, with a fetish of health already in the pack and
+  // -d: debug start, with one of each amulet already in the pack and
   // killer bees on level 1.
   bool debug_start = false;
   // -e [file]: open the map editor instead of the game, on that map file
@@ -85,7 +86,7 @@ int main(int argc, char **argv)
 }
 
 // Set up a new game on level 1. With debug_start, the player starts with
-// a fetish of health in the pack.
+// one of each amulet in the pack.
 static void new_game(bool debug_start)
 {
   // Depth 0 is "above" the dungeon, so going to level 1 counts as going
@@ -93,17 +94,24 @@ static void new_game(bool debug_start)
   init_player(&game.player, 0, 0);
 
   if (debug_start)
-    game.player.pack[0] = (Item){
-      .used = true, .type = I_FETISH_HEALTH, .count = 1, .next = NONE
+  {
+    static const uint8_t amulets[] = {
+      I_FETISH_HEALTH, I_AMULET_ESP, I_AMULET_LIFE
     };
+
+    for (size_t i = 0; i < sizeof amulets / sizeof amulets[0]; i++)
+      game.player.pack[i] = (Item){
+        .used = true, .type = amulets[i], .count = 1, .next = NONE
+      };
+  }
 
   game.depth = 0;
   go_to_level(1);
   monster_spawn_in_room(game.level, M_HELIOS);
 
-  // Debug start: extra killer bees, orc shamans, yellow lights, stalkers
-  // and titans on level 1, in random rooms, for trying out poison, stun,
-  // blindness, invisibility and summoning.
+  // Debug start: extra killer bees, orc shamans, yellow lights, stalkers,
+  // titans and red nagas on level 1, in random rooms, for trying out
+  // poison, stun, blindness, invisibility, summoning and fire breath.
   if (debug_start)
   {
     for (int i = 0; i < DEBUG_BEES; i++)
@@ -118,9 +126,12 @@ static void new_game(bool debug_start)
     for (int i = 0; i < DEBUG_STALKERS; i++)
       monster_spawn_in_room(game.level, M_STALKER);
 
-    // Placed by hand, so min_depth doesn't stop them.
+    // Placed by hand, so min_depth doesn't stop these two.
     for (int i = 0; i < DEBUG_TITANS; i++)
       monster_spawn_in_room(game.level, M_TITAN);
+
+    for (int i = 0; i < DEBUG_NAGAS; i++)
+      monster_spawn_in_room(game.level, M_RED_NAGA);
   }
 
   // Helios may already be in view; the first draw should show him.

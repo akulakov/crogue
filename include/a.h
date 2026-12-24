@@ -27,6 +27,15 @@ int hunger_percent(void);
 // The player's max HP after hunger. Use this, not Player.max_hp, which is
 // the max HP when not hungry.
 int player_max_hp(void);
+// True if the player wears an amulet of ESP and it shows them monster `id`
+// of the current level: one with a mind, within ESP_RANGE tiles, or
+// anywhere on the level while blind. Walls don't matter.
+bool player_senses(int16_t id);
+// Call when the player's HP has reached 0 or less, with the message for
+// that death. Returns true, leaving HP at 0, if the player really dies. A
+// worn amulet of life saving is used up instead: HP goes back to the
+// maximum, poison is cured, and this returns false.
+bool player_dies(const char *how);
 
 // Colour pairs, set up in curses_setup.
 enum
@@ -38,7 +47,13 @@ enum
   PAIR_QUARTER_UNSEEN, // and quarters not seen yet
   PAIR_POISON,         // "Poisoned" on the status line
   PAIR_EXPLOSION,      // the flash of an explosion
-  PAIR_LIGHT           // a yellow light, and the flash of its burst
+  PAIR_LIGHT,          // a yellow light, and the flash of its burst
+  PAIR_FIRE_YELLOW,    // fire breath, drawn in a random mix of these three
+  PAIR_FIRE_ORANGE,
+  PAIR_FIRE_RED,
+  PAIR_SENSED,         // monsters shown by an amulet of ESP
+  PAIR_SHALLOW,        // shallow water
+  PAIR_DEEP            // deep water
 };
 
 void curses_setup(void);
@@ -103,6 +118,13 @@ void player_attack(int16_t id);
 // player that can act this round attacks it; called from end_turn. The
 // player may die, leaving hp at 0.
 void monsters_attack(void);
+// Start of a turn: each shapeshifter may take a new shape.
+void monsters_shapeshift(void);
+// One round of breath attacks: every fire-breathing monster that can act,
+// isn't next to the player and has them in a straight line within range
+// may breathe at them instead of moving; called from end_turn after
+// monsters_attack.
+void monsters_breathe(void);
 // Total experience the player needs for the next experience level, or 0
 // at the highest level.
 int xp_for_next_level(void);
